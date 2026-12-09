@@ -1,3 +1,4 @@
+from typing import Tuple
 """
 Pure-Python PDF 1.4 Audit Report Generator.
 Generates an official signed audit report for the Range Batch Verification feature.
