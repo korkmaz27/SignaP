@@ -1,0 +1,31 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Runtime data and SQLite databases
+data/
+*.db
+*.sqlite3
+*.log
+
+# SSL / TLS certificates and private keys
+certs/*.pem
+certs/*.key
+**/certs/*.pem
+**/certs/*.key
+
+# Test and build artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Operating System & IDE files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

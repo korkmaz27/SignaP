@@ -1,0 +1,261 @@
+"""
+SignaP - Production / Demonstration Server Entry Point.
+Runs the HTTPS API and Web Application on custom port 9443.
+Zero external pip dependencies.
+"""
+
+from datetime import datetime, timezone, timedelta
+import json
+import os
+import sys
+
+# Ensure repository root is on sys.path
+sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
+
+from integrity_verifier.api.auth import AuthManager
+from integrity_verifier.api.job_manager import JobManager
+from integrity_verifier.api.router import APIRouter
+from integrity_verifier.api.server import run_api_server
+from integrity_verifier.core.canonical import canonicalize, canonicalize_raw
+from integrity_verifier.core.crypto import generate_keypair, sign_bytes, compute_hash
+from integrity_verifier.core.merkle import MerkleTree
+from integrity_verifier.core.models import (
+    GroupRecord, WindowRecord, GENESIS_WINDOW_ROOT, compute_window_root
+)
+from integrity_verifier.engine.es_client import MockElasticsearchCluster
+from integrity_verifier.engine.range_verifier import RangeVerificationEngine
+from integrity_verifier.reports.audit_logger import AuditLogger
+from integrity_verifier.reports.evidence_pack import EvidencePackBuilder
+from integrity_verifier.reports.syslog_forwarder import SyslogForwarder
+from integrity_verifier.reports.ntp_client import NTPManager
+from integrity_verifier.engine.ingestion_manager import IngestionManager
+from integrity_verifier.engine.proxy_manager import ProxyManager
+from integrity_verifier.engine.kamusm_manager import KamuSmManager
+from integrity_verifier.storage.local_store import LocalStore
+
+
+def setup_sample_data(store: LocalStore, es: MockElasticsearchCluster, priv_key: str, pub_key: str, audit: AuditLogger):
+    """Pre-populates demonstration data for immediate UI verification testing."""
+    now = datetime.now(timezone.utc)
+    base_time = now - timedelta(hours=2)
+
+    source = "audit-events"
+    partition = 0
+    prev_root = GENESIS_WINDOW_ROOT
+
+    # Create 3 consecutive 5-minute sealed windows
+    for w_idx in range(3):
+        win_start_dt = base_time + timedelta(minutes=5 * w_idx)
+        win_end_dt = win_start_dt + timedelta(minutes=5)
+
+        win_start_str = win_start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        win_end_str = win_end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        group_id = f"{source}-{partition}-grp{w_idx}"
+        window_id = f"{source}-{partition}-win{w_idx}"
+
+        events = []
+        tree = MerkleTree()
+        offsets = []
+
+        for e_idx in range(10):
+            cur_offset = w_idx * 10 + e_idx
+            offsets.append(cur_offset)
+            ev_time = (win_start_dt + timedelta(seconds=e_idx * 25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            ev = {
+                "@timestamp": ev_time,
+                "logappend_time": ev_time,
+                "_offset": cur_offset,
+                "integrity": {
+                    "source": f"{source}:{partition}",
+                    "seq": cur_offset,
+                    "ingested": ev_time
+                },
+                "event": {
+                    "original": f"User sys_admin logged in action_code_{e_idx} status SUCCESS at offset {cur_offset}"
+                }
+            }
+            tree.add_leaf(ev["event"]["original"].encode("utf-8"))
+            events.append(ev)
+            es.add_document(ev)
+
+        ids_hash = compute_hash(canonicalize([str(o) for o in offsets]), "sha256")
+        group_root = tree.root_hex
+
+        # Seal Group in LocalStore
+        grp = GroupRecord(
+            group_id=group_id,
+            source=source,
+            partition=partition,
+            first_offset=offsets[0],
+            last_offset=offsets[-1],
+            event_count=len(events),
+            event_ids_hash=ids_hash,
+            group_merkle_root=group_root,
+            created_at=win_start_str,
+            dataset_mode="raw",
+            field_list=[]
+        )
+        store.save_group(grp)
+
+        # Build Window Record
+        win_tree = MerkleTree()
+        win_tree.add_leaf(bytes.fromhex(group_root))
+        groot = win_tree.root_hex
+
+        meta = {
+            "source": source,
+            "partition": partition,
+            "window_index": w_idx,
+            "start_time": win_start_str,
+            "end_time": win_end_str,
+            "first_offset": offsets[0],
+            "last_offset": offsets[-1],
+            "event_count": len(events),
+            "group_count": 1,
+            "hash_algo": "sha256",
+            "param_version": 1
+        }
+        wroot = compute_window_root(groot, prev_root, meta)
+        sig = sign_bytes(bytes.fromhex(wroot), priv_key, "ecdsa-secp256r1-sha256")
+
+        win = WindowRecord(
+            window_id=window_id,
+            source=source,
+            partition=partition,
+            window_index=w_idx,
+            start_time=win_start_str,
+            end_time=win_end_str,
+            first_offset=offsets[0],
+            last_offset=offsets[-1],
+            event_count=len(events),
+            group_count=1,
+            group_roots=[grp.group_merkle_root],
+            groups_merkle_root=groot,
+            prev_window_root=prev_root,
+            window_root=wroot,
+            platform_signature=sig
+        )
+        store.save_window(win)
+        prev_root = wroot
+
+    # Add sample audit record
+    audit.log_verification_completed(
+        username="admin",
+        source=source,
+        partition=partition,
+        requested_range={
+            "start_time": base_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end_time": (base_time + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        },
+        actual_range={
+            "start_time": base_time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end_time": (base_time + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        },
+        result_status="VERIFIED",
+        artifacts=["report.pdf", "evidence_pack.zip"]
+    )
+
+
+def main():
+    base_dir = os.path.abspath(os.path.dirname(__file__))
+    data_dir = os.path.join(base_dir, "data")
+    certs_dir = os.path.join(base_dir, "certs")
+    frontend_dir = os.path.join(base_dir, "frontend")
+
+    cert_file = os.path.join(certs_dir, "cert.pem")
+    key_file = os.path.join(certs_dir, "key.pem")
+
+    os.makedirs(data_dir, exist_ok=True)
+    local_store_dir = os.path.join(data_dir, "local_store")
+    artifacts_dir = os.path.join(data_dir, "artifacts")
+    audit_dir = os.path.join(data_dir, "audit")
+    auth_dir = os.path.join(data_dir, "auth")
+
+    # Cryptographic keys
+    priv_key, pub_key = generate_keypair("ecdsa-secp256r1-sha256")
+
+    # Storage and Engine
+    store = LocalStore(local_store_dir)
+    es = MockElasticsearchCluster()
+    audit = AuditLogger(audit_dir)
+    builder = EvidencePackBuilder(priv_key, pub_key)
+
+    setup_sample_data(store, es, priv_key, pub_key, audit)
+
+    proxy_dir = os.path.join(data_dir, "proxy")
+    proxy_manager = ProxyManager(proxy_dir)
+
+    kamusm_dir = os.path.join(data_dir, "kamusm")
+    kamusm_manager = KamuSmManager(kamusm_dir)
+
+    engine = RangeVerificationEngine(
+        local_store=store,
+        es_client=es,
+        platform_pub_key_pem=pub_key,
+        kamusm_manager=kamusm_manager
+    )
+
+    job_manager = JobManager(
+        engine=engine,
+        local_store=store,
+        audit_logger=audit,
+        evidence_pack_builder=builder,
+        artifacts_dir=artifacts_dir
+    )
+
+    syslog_dir = os.path.join(data_dir, "syslog")
+    syslog_forwarder = SyslogForwarder(syslog_dir)
+
+    ntp_dir = os.path.join(data_dir, "ntp")
+    ntp_manager = NTPManager(ntp_dir)
+
+    ingestion_dir = os.path.join(data_dir, "ingestion")
+    ingestion_manager = IngestionManager(ingestion_dir)
+
+    auth_manager = AuthManager(auth_dir, syslog_forwarder=syslog_forwarder)
+    router = APIRouter(
+        auth_manager,
+        job_manager,
+        frontend_dir=frontend_dir,
+        syslog_forwarder=syslog_forwarder,
+        ntp_manager=ntp_manager,
+        ingestion_manager=ingestion_manager,
+        es_client=es,
+        proxy_manager=proxy_manager,
+        kamusm_manager=kamusm_manager
+    )
+
+    port = 9443
+    host = "0.0.0.0"
+
+    print("=" * 70)
+    print("🛡️   SignaP - Log Bütünlük ve Aralık Toplu Doğrulama Platformu")
+    print("=" * 70)
+    print(f"🔒 HTTPS Sunucusu Başlatılıyor: https://127.0.0.1:{port}")
+    print(f"📂 Web Frontend Dizini:        {frontend_dir}")
+    print(f"🔑 SSL Sertifikası:             {cert_file}")
+    print("-" * 70)
+    print("👤 Varsayılan Giriş Bilgileri:")
+    print("   1. Yönetici (Admin):         admin / Admin123!            (Rol: admin)")
+    print("   2. Denetçi (Auditor):        auditor / Auditor123!        (Rol: auditor)")
+    print("   3. Kısıtlı (Restricted):     restricted_user / Restricted123! (Rol: restricted)")
+    print("=" * 70)
+    print("Sunucu dinlemede. Durdurmak için Ctrl+C tuşlayın.\n")
+
+    server = run_api_server(
+        router=router,
+        host=host,
+        port=port,
+        ssl_cert=cert_file,
+        ssl_key=key_file
+    )
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nSunucu kapatılıyor...")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

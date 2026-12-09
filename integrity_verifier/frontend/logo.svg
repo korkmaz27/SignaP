@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100%" height="100%">
+  <defs>
+    <!-- Background Gradient -->
+    <radialGradient id="bgRadial" cx="50%" cy="45%" r="60%">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="60%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#020617" />
+    </radialGradient>
+
+    <!-- Outer Ring Gradient -->
+    <linearGradient id="bezelGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="35%" stop-color="#2563eb" />
+      <stop offset="70%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+
+    <!-- Pen Nib Lit (Left) Side Gradient -->
+    <linearGradient id="nibLit" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e0f2fe" />
+      <stop offset="40%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+
+    <!-- Pen Nib Shadowed (Right) Side Gradient -->
+    <linearGradient id="nibShadow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="50%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#312e81" />
+    </linearGradient>
+
+    <!-- Hour Hand Gradient -->
+    <linearGradient id="hourHandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#93c5fd" />
+      <stop offset="100%" stop-color="#3b82f6" />
+    </linearGradient>
+
+    <!-- Glow Filter -->
+    <filter id="subtleGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.5" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- Outer Bezel Ring -->
+  <circle cx="50" cy="50" r="47" fill="url(#bgRadial)" stroke="url(#bezelGrad)" stroke-width="3.5" />
+  
+  <!-- Outer Glow Halo Accent -->
+  <circle cx="50" cy="50" r="44" fill="none" stroke="#38bdf8" stroke-width="0.8" opacity="0.4" />
+
+  <!-- Inner Chronometer Track -->
+  <circle cx="50" cy="50" r="37" fill="none" stroke="#818cf8" stroke-width="1" stroke-dasharray="2 4" opacity="0.4" />
+
+  <!-- 12 O'Clock Double Marker -->
+  <line x1="48" y1="8" x2="48" y2="17" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" />
+  <line x1="52" y1="8" x2="52" y2="17" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" />
+
+  <!-- 3, 6, 9 O'Clock Markers -->
+  <line x1="92" y1="50" x2="83" y2="50" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round" />
+  <line x1="50" y1="92" x2="50" y2="83" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round" />
+  <line x1="8" y1="50" x2="17" y2="50" stroke="#38bdf8" stroke-width="2.8" stroke-linecap="round" />
+
+  <!-- Intermediate Hour Ticks (Clean Dots) -->
+  <circle cx="69.5" cy="15.5" r="2" fill="#60a5fa" />
+  <circle cx="84.5" cy="30.5" r="2" fill="#60a5fa" />
+  <circle cx="84.5" cy="69.5" r="2" fill="#60a5fa" />
+  <circle cx="69.5" cy="84.5" r="2" fill="#60a5fa" />
+  <circle cx="30.5" cy="84.5" r="2" fill="#60a5fa" />
+  <circle cx="15.5" cy="69.5" r="2" fill="#60a5fa" />
+  <circle cx="15.5" cy="30.5" r="2" fill="#60a5fa" />
+  <circle cx="30.5" cy="15.5" r="2" fill="#60a5fa" />
+
+  <!-- Hour Hand pointing to 10:10 (angle ~-55 deg from 12) -->
+  <polygon points="50,50 46,52 25,27 28,24 52,48" fill="url(#hourHandGrad)" stroke="#1d4ed8" stroke-width="0.6" />
+  <!-- Hour hand spine -->
+  <line x1="50" y1="50" x2="26.5" y2="25.5" stroke="#ffffff" stroke-width="0.8" stroke-linecap="round" opacity="0.7" />
+
+  <!-- The Fountain Pen Nib Hand (pointing to ~2 o'clock, 42 deg) -->
+  <g transform="rotate(42, 50, 50)">
+    <!-- Pen Barrel & Grip Collar extending down-left -->
+    <path d="M43,54 L41,74 C41,78 44,81 50,81 C56,81 59,78 59,74 L57,54 Z" fill="#0f172a" stroke="#334155" stroke-width="1.2" />
+    <!-- Metallic Ring on Grip -->
+    <rect x="41" y="60" width="18" height="3.5" rx="1" fill="url(#bezelGrad)" />
+    <line x1="41" y1="68" x2="59" y2="68" stroke="#38bdf8" stroke-width="1" opacity="0.6" />
+
+    <!-- Pen Nib Head: Left / Lit Tine -->
+    <path d="M50,10 C49,13 43,24 41.5,33 C40,40 43,48 45,54 L50,54 L50,42.5 C48.5,42 47.5,40.5 47.5,38.5 C47.5,36.5 48.5,35 50,34.5 Z" fill="url(#nibLit)" />
+
+    <!-- Pen Nib Head: Right / Shaded Tine -->
+    <path d="M50,10 C51,13 57,24 58.5,33 C60,40 57,48 55,54 L50,54 L50,42.5 C51.5,42 52.5,40.5 52.5,38.5 C52.5,36.5 51.5,35 50,34.5 Z" fill="url(#nibShadow)" />
+
+    <!-- Breather Hole & Central Ink Slit -->
+    <circle cx="50" cy="38.5" r="2.6" fill="#020617" stroke="#38bdf8" stroke-width="0.8" />
+    <line x1="50" y1="10" x2="50" y2="35.9" stroke="#020617" stroke-width="1.4" stroke-linecap="round" />
+
+    <!-- Fine Nib Tip Gleam -->
+    <circle cx="50" cy="10.5" r="1" fill="#ffffff" opacity="0.9" />
+  </g>
+
+  <!-- Central Chronometer Jewel / Hub -->
+  <circle cx="50" cy="50" r="7" fill="#0b0f19" stroke="url(#bezelGrad)" stroke-width="2.2" />
+  <circle cx="50" cy="50" r="3.5" fill="#38bdf8" />
+  <circle cx="48.8" cy="48.8" r="1.2" fill="#ffffff" opacity="0.9" />
+</svg>

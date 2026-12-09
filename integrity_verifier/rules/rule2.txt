@@ -1,0 +1,8 @@
+data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.event_type : "access_granted"
+and elasticsearch.audit.action : (
+    "indices:admin/delete"
+    or "indices:admin/data_stream/delete"
+)
+and elasticsearch.audit.indices : *logs-*
+and not user.name : _*

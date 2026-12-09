@@ -1,0 +1,10 @@
+data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.action : (
+    "cluster:admin/xpack/security/role/put"
+    or "cluster:admin/xpack/security/role/delete"
+    or "cluster:admin/xpack/security/user/put"
+    or "cluster:admin/xpack/security/role_mapping/put"
+    or "cluster:admin/xpack/security/api_key/create"
+    or "cluster:admin/xpack/security/api_key/grant"
+)
+and not user.name : _*

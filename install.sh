@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# SignaP - Enterprise Log Integrity & Verification Platform
+# One-Line Automated Installer & Service Configurator
+#
+# Usage:
+#   curl -sfL https://raw.githubusercontent.com/muduran-lgtm/SignaP/main/install.sh | sudo bash -
+# ==============================================================================
+
+set -euo pipefail
+
+# ------------------------------------------------------------------------------
+# Color Output & Helpers
+# ------------------------------------------------------------------------------
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+YELLOW='\033[1;33m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+info() {
+    echo -e "${CYAN}[INFO]${NC} $*"
+}
+
+success() {
+    echo -e "${GREEN}[OK]${NC} $*"
+}
+
+warn() {
+    echo -e "${YELLOW}[WARN]${NC} $*"
+}
+
+error() {
+    echo -e "${RED}[ERROR]${NC} $*" >&2
+}
+
+fatal() {
+    echo -e "${RED}[FATAL]${NC} $*" >&2
+    exit 1
+}
+
+# ------------------------------------------------------------------------------
+# Pre-flight Checks
+# ------------------------------------------------------------------------------
+if [ "$(id -u)" -ne 0 ]; then
+    fatal "Bu kurulum scripti root (sudo) yetkileri ile çalıştırılmalıdır!\nLütfen komutu 'sudo bash' ile çalıştırınız."
+fi
+
+clear 2>/dev/null || true
+echo -e "${CYAN}${BOLD}"
+cat << 'EOF'
+  ____  _                      ____  
+ / ___|(_) __ _ _ __   __ _  |  _ \ 
+ \___ \| |/ _` | '_ \ / _` | | |_) |
+  ___) | | (_| | | | | (_| | |  __/ 
+ |____/|_|\__, |_| |_|\__,_| |_|    
+          |___/                     
+  Enterprise Log Integrity & Verification Platform
+EOF
+echo -e "${NC}"
+info "SignaP kurulumu başlatılıyor..."
+
+INSTALL_DIR="/opt/signap"
+REPO_URL="https://github.com/muduran-lgtm/SignaP.git"
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+    REPO_URL="https://${GITHUB_TOKEN}@github.com/muduran-lgtm/SignaP.git"
+fi
+SERVICE_NAME="signap"
+APP_PORT=9443
+
+# ------------------------------------------------------------------------------
+# 1. Package Manager Detection & System Dependencies
+# ------------------------------------------------------------------------------
+info "Sistem paket yöneticisi tespit ediliyor ve gerekli paketler kuruluyor..."
+
+install_pkgs_apt() {
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -y
+    apt-get install -y --no-install-recommends \
+        curl \
+        git \
+        tar \
+        openssl \
+        ca-certificates \
+        python3 \
+        openjdk-17-jre-headless
+}
+
+install_pkgs_dnf_yum() {
+    local cmd="$1"
+    $cmd update -y || true
+    $cmd install -y \
+        curl \
+        git \
+        tar \
+        openssl \
+        ca-certificates \
+        python3 \
+        java-17-openjdk-headless
+}
+
+install_pkgs_pacman() {
+    pacman -Sy --noconfirm \
+        curl \
+        git \
+        tar \
+        openssl \
+        ca-certificates \
+        python \
+        jre17-openjdk-headless
+}
+
+if command -v apt-get &>/dev/null; then
+    install_pkgs_apt
+elif command -v dnf &>/dev/null; then
+    install_pkgs_dnf_yum "dnf"
+elif command -v yum &>/dev/null; then
+    install_pkgs_dnf_yum "yum"
+elif command -v pacman &>/dev/null; then
+    install_pkgs_pacman
+else
+    warn "Desteklenen bir paket yöneticisi tespit edilemedi (apt/dnf/yum/pacman). Gerekli araçların kurulu olduğu varsayılıyor."
+fi
+
+# Verify Python3
+if ! command -v python3 &>/dev/null; then
+    fatal "Python 3 bulunamadı. Lütfen Python 3.8+ kurunuz."
+fi
+PYTHON_VER=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+success "Python $PYTHON_VER tespit edildi."
+
+# Verify Java / OpenJDK
+if ! command -v java &>/dev/null; then
+    fatal "Java çalışma zamanı (JRE 17+) bulunamadı. Lütfen OpenJDK 17 kurunuz."
+fi
+JAVA_VER=$(java -version 2>&1 | head -n 1)
+success "Java Runtime: $JAVA_VER"
+
+# ------------------------------------------------------------------------------
+# 2. Clone or Update SignaP Repository
+# ------------------------------------------------------------------------------
+info "SignaP dosyaları $INSTALL_DIR dizinine kuruluyor..."
+
+if [ -d "$INSTALL_DIR/.git" ]; then
+    info "Mevcut kurulum bulundu. Güncellemeler alınıyor..."
+    cd "$INSTALL_DIR"
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        git remote set-url origin "$REPO_URL" 2>/dev/null || true
+    fi
+    git fetch origin main || true
+    git reset --hard origin/main || true
+else
+    # If directory exists but no .git, backup and re-clone
+    if [ -d "$INSTALL_DIR" ]; then
+        warn "Mevcut dizin bulundu, yedekleniyor: ${INSTALL_DIR}.bak"
+        rm -rf "${INSTALL_DIR}.bak"
+        mv "$INSTALL_DIR" "${INSTALL_DIR}.bak"
+    fi
+    mkdir -p "$INSTALL_DIR"
+    info "GitHub deposu klonlanıyor..."
+    if ! git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"; then
+        fatal "GitHub deposu klonlanamadı!\nEğer depo özel (Private) ise, kurulum komutunu token ile çalıştırabilirsiniz:\n  GITHUB_TOKEN=your_token curl -s -H \"Authorization: token \$GITHUB_TOKEN\" https://raw.githubusercontent.com/muduran-lgtm/SignaP/main/install.sh | sudo -E bash -\nVeya GitHub repository ayarlarından (Settings > General > Danger Zone) depoyu 'Public' yapabilirsiniz."
+    fi
+fi
+
+cd "$INSTALL_DIR"
+
+# ------------------------------------------------------------------------------
+# 3. Verify Bundled Kamu SM Libraries
+# ------------------------------------------------------------------------------
+info "Yerleşik TÜBİTAK Kamu SM kütüphaneleri kontrol ediliyor..."
+KAMUSM_JAR="$INSTALL_DIR/integrity_verifier/kamusm/lib/tss-client-console-2.0.2.jar"
+TIMESTAMPER_JAR="$INSTALL_DIR/integrity_verifier/kamusm/automatic_timestamper.jar"
+
+if [ -f "$KAMUSM_JAR" ]; then
+    success "TÜBİTAK Kamu SM tss-client-console kütüphanesi yerleşik olarak doğrulandı: $(basename "$KAMUSM_JAR")"
+else
+    warn "Kamu SM kütüphanesi bundle klasöründe bulunamadı: $KAMUSM_JAR"
+fi
+
+if [ -f "$TIMESTAMPER_JAR" ]; then
+    success "TÜBİTAK Kamu SM automatic_timestamper kütüphanesi yerleşik olarak doğrulandı: $(basename "$TIMESTAMPER_JAR")"
+fi
+
+# ------------------------------------------------------------------------------
+# 4. Generate TLS Certificates (if not present)
+# ------------------------------------------------------------------------------
+CERTS_DIR="$INSTALL_DIR/integrity_verifier/certs"
+mkdir -p "$CERTS_DIR"
+
+if [ ! -f "$CERTS_DIR/cert.pem" ] || [ ! -f "$CERTS_DIR/key.pem" ]; then
+    info "HTTPS bağlantısı için 2048-bit RSA kendinden imzalı TLS sertifikaları üretiliyor..."
+    openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "$CERTS_DIR/key.pem" \
+        -out "$CERTS_DIR/cert.pem" \
+        -days 3650 \
+        -subj "/C=TR/ST=Ankara/L=Cankaya/O=SignaP Security/CN=signap.local" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" &>/dev/null
+    chmod 600 "$CERTS_DIR/key.pem"
+    chmod 644 "$CERTS_DIR/cert.pem"
+    success "TLS sertifikaları üretildi ($CERTS_DIR)."
+else
+    success "Mevcut TLS sertifikaları korundu."
+fi
+
+# ------------------------------------------------------------------------------
+# 5. Initialize Runtime Data Directories
+# ------------------------------------------------------------------------------
+mkdir -p "$INSTALL_DIR/integrity_verifier/data/proxy"
+mkdir -p "$INSTALL_DIR/integrity_verifier/data/kamusm"
+mkdir -p "$INSTALL_DIR/integrity_verifier/data/auth"
+mkdir -p "$INSTALL_DIR/integrity_verifier/data/epochs"
+mkdir -p "$INSTALL_DIR/integrity_verifier/data/windows"
+
+# Set permissions
+chmod -R u=rwX,go=rX "$INSTALL_DIR"
+
+# ------------------------------------------------------------------------------
+# 6. Configure & Enable Systemd Service
+# ------------------------------------------------------------------------------
+info "Systemd servis dosyası oluşturuluyor (/etc/systemd/system/${SERVICE_NAME}.service)..."
+
+cat << EOF > /etc/systemd/system/${SERVICE_NAME}.service
+[Unit]
+Description=SignaP - Enterprise Log Integrity & Verification Platform
+Documentation=https://github.com/muduran-lgtm/SignaP
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=${INSTALL_DIR}/integrity_verifier
+Environment="PYTHONPATH=${INSTALL_DIR}"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/usr/bin/python3 ${INSTALL_DIR}/integrity_verifier/run_server.py
+Restart=always
+RestartSec=5s
+LimitNOFILE=65536
+
+# Security Hardening
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=${INSTALL_DIR}/integrity_verifier/data
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable "${SERVICE_NAME}.service"
+if systemctl is-enabled --quiet "${SERVICE_NAME}.service"; then
+    success "${SERVICE_NAME} servisi sistem açılışında (startup / boot) otomatik başlayacak şekilde etkinleştirildi (systemctl enable)."
+fi
+info "${SERVICE_NAME} servisi başlatılıyor..."
+systemctl restart "${SERVICE_NAME}.service"
+
+# Brief sleep to allow server bind
+sleep 2
+
+if systemctl is-active --quiet "${SERVICE_NAME}.service"; then
+    success "${SERVICE_NAME} servisi aktif ve çalışıyor!"
+else
+    warn "Servis henüz tam başlamamış olabilir. Durumu kontrol etmek için: journalctl -u ${SERVICE_NAME} -n 50"
+fi
+
+# ------------------------------------------------------------------------------
+# 7. Summary & Next Steps
+# ------------------------------------------------------------------------------
+PRIMARY_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")
+
+echo ""
+echo -e "${GREEN}${BOLD}========================================================================${NC}"
+echo -e "${GREEN}${BOLD}           SignaP Platformu Kurulumu Başarıyla Tamamlandı!              ${NC}"
+echo -e "${GREEN}${BOLD}========================================================================${NC}"
+echo ""
+echo -e "  ${BOLD}🌐 Web Arayüzü:${NC}         https://${PRIMARY_IP}:${APP_PORT}"
+echo -e "  ${BOLD}🔒 Yerel Erişim:${NC}        https://localhost:${APP_PORT}"
+echo -e "  ${BOLD}👤 Varsayılan Yönetici:${NC} admin"
+echo -e "  ${BOLD}🔑 Varsayılan Parola:${NC}   Admin123!"
+echo ""
+echo -e "  ${BOLD}📦 Kamu SM Durumu:${NC}      Yerleşik TÜBİTAK UEKAE kütüphaneleri hazır"
+echo -e "  ${BOLD}⚙️ Servis Yönetimi:${NC}"
+echo -e "     • Durum kontrolü:    systemctl status ${SERVICE_NAME}"
+echo -e "     • Log takibi:        journalctl -u ${SERVICE_NAME} -f"
+echo -e "     • Yeniden başlatma:  systemctl restart ${SERVICE_NAME}"
+echo ""
+echo -e "  ${YELLOW}Not:${NC} Tarayıcınızda açarken kendinden imzalı SSL sertifikası uyarısını"
+echo -e "       onaylayarak giriş yapabilirsiniz."
+echo -e "${GREEN}${BOLD}========================================================================${NC}"
+echo ""

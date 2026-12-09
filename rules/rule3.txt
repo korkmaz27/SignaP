@@ -1,0 +1,19 @@
+data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.event_type : "access_granted"
+and elasticsearch.audit.action : (
+    "cluster:admin/settings/update"
+    or "cluster:admin/ilm/put"
+    or "cluster:admin/ilm/delete"
+    or "cluster:admin/ingest/pipeline/put"
+    or "cluster:admin/ingest/pipeline/delete"
+    or "indices:admin/index_template/put"
+    or "indices:admin/index_template/delete"
+    or "cluster:admin/component_template/put"
+    or "indices:admin/settings/update"
+    or "indices:admin/data_stream/modify"
+    or "indices:admin/close"
+    or "cluster:admin/snapshot/delete"
+    or "cluster:admin/repository/put"
+    or "cluster:admin/repository/delete"
+)
+and not user.name : _*

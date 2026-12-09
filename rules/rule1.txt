@@ -1,0 +1,11 @@
+data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.event_type : "access_granted"
+and elasticsearch.audit.action : (
+    "indices:data/write/update"
+    or "indices:data/write/delete"
+    or "indices:data/write/update/byquery"
+    or "indices:data/write/delete/byquery"
+    or "indices:data/write/index:op_type/index"
+)
+and elasticsearch.audit.indices : *logs-*
+and not user.name : _*

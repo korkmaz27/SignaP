@@ -1,0 +1,2383 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SignaP - Log Bütünlük ve Aralık Toplu Doğrulama Platformu</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="alternate icon" href="/favicon.ico">
+</head>
+<body>
+
+  <!-- =========================================================================
+       LOGIN OVERLAY SCREEN
+       ========================================================================= -->
+  <div id="loginOverlay" class="login-overlay">
+    <div class="login-box">
+      <div class="login-header">
+        <div class="login-logo">
+          <img src="/logo.svg" alt="SignaP Logo" class="login-logo-img">
+        </div>
+        <h1 class="login-title">SignaP</h1>
+        <p class="login-subtitle">Log Bütünlük ve Aralık Doğrulama Platformu</p>
+      </div>
+
+      <div id="loginAlert" class="login-alert danger" style="display: none;"></div>
+
+      <form id="loginForm">
+        <div class="form-group">
+          <label class="form-label" for="loginUsername">Kullanıcı Adı</label>
+          <input type="text" id="loginUsername" class="form-input" placeholder="Kullanıcı adınızı girin" required autocomplete="username">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="loginPassword">Parola</label>
+          <input type="password" id="loginPassword" class="form-input" placeholder="Parolanızı girin" required autocomplete="current-password">
+        </div>
+        <button type="submit" id="btnLoginSubmit" class="btn btn-primary" style="width: 100%; margin-top: 8px;">
+          Güvenli Giriş Yap
+        </button>
+      </form>
+
+      <div style="margin-top: 20px; border-top: 1px solid var(--border-color); padding-top: 14px;">
+        <div style="font-size: 11px; color: var(--text-muted); text-align: center;">
+          PBKDF2-HMAC-SHA256 • Çoklu Hedef Syslog Denetimi
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       TOP NAVIGATION BAR
+       ========================================================================= -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="hamburgerBtn" class="hamburger-btn" title="Menüyü Aç/Kapat" aria-label="Menü">
+        ☰
+      </button>
+      <a href="#" class="brand" onclick="navigateTo('rangeVerifyView')">
+        <div class="brand-icon">
+          <img src="/logo.svg" alt="SignaP Logo" class="brand-logo-img">
+        </div>
+        <span class="brand-name">SignaP</span>
+      </a>
+    </div>
+
+    <div class="topbar-center"></div>
+
+    <div class="topbar-right">
+      <!-- Kamu SM Kalan Kontör Rozeti (Altın Para & Yenile Butonu) -->
+      <div class="kamusm-header-badge-wrapper" id="kamuSmHeaderBadgeWrapper" style="display: none;" title="TÜBİTAK Kamu SM Kalan Zaman Damgası Kontörü">
+        <div class="kamusm-coin-container">
+          <svg class="gold-coin-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="coinGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#fde047"/>
+                <stop offset="50%" stop-color="#eab308"/>
+                <stop offset="100%" stop-color="#ca8a04"/>
+              </linearGradient>
+            </defs>
+            <circle cx="12" cy="12" r="9.5" fill="url(#coinGrad)" stroke="#b45309" stroke-width="1.2"/>
+            <circle cx="12" cy="12" r="7" fill="none" stroke="#fef08a" stroke-width="0.75" stroke-dasharray="2 1.5"/>
+            <path d="M12 6.5v11M9.5 9h5M9.5 12h4" stroke="#78350f" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+          <strong class="kamusm-credit-count" id="kamuSmHeaderCreditCount">...</strong>
+        </div>
+        <button type="button" class="kamusm-refresh-btn" id="btnRefreshKamuSmCredit" title="Kontörü Şimdi Yenile">
+          <svg id="kamuSmRefreshIcon" class="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 4v6h-6"></path>
+            <path d="M1 20v-6h6"></path>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="user-menu-container">
+        <button id="userAvatarBtn" class="user-avatar-btn" title="Kullanıcı Menüsü">
+          <span id="userAvatarInitials">AD</span>
+        </button>
+        <div id="userDropdown" class="user-dropdown">
+          <div class="user-dropdown-header">
+            <div id="dropdownUsername" class="dropdown-user-name">admin</div>
+            <div id="dropdownRole" class="dropdown-user-role">Sistem Yöneticisi</div>
+          </div>
+          <div class="user-dropdown-item" id="menuItemChangePw">
+            <span>🔑</span> Şifre Değiştir
+          </div>
+          <div class="user-dropdown-item" id="menuItemToggleTheme">
+            <span>🌓</span> Dark / Light Mode
+          </div>
+          <div class="user-dropdown-item danger" id="menuItemLogout">
+            <span>🚪</span> Oturumu Kapat
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- =========================================================================
+       SIDEBAR NAVIGATION
+       ========================================================================= -->
+  <aside id="sidebar" class="sidebar">
+    <div class="sidebar-group-title">Doğrulama & Arama</div>
+    <div class="sidebar-nav-item active" data-view="rangeVerifyView">
+      <span class="sidebar-icon">🛡️</span>
+      <span>Aralık Doğrulama</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="searchView">
+      <span class="sidebar-icon">🔍</span>
+      <span>Arama & Kısayol</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="jobsView">
+      <span class="sidebar-icon">📊</span>
+      <span>İş Takibi & Sonuçlar</span>
+    </div>
+
+    <div class="sidebar-group-title">Güvenlik & Denetim</div>
+    <div class="sidebar-nav-item" data-view="auditView">
+      <span class="sidebar-icon">📜</span>
+      <span>Denetim Günlüğü</span>
+    </div>
+
+    <div class="sidebar-group-title">Ayarlar</div>
+    <div class="sidebar-nav-item" data-view="userSettingsView">
+      <span class="sidebar-icon">👥</span>
+      <span>Kullanıcı Ayarları</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="authSettingsView">
+      <span class="sidebar-icon">🔐</span>
+      <span>Kimlik Doğrulama Ayarları</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="ingestionSettingsView">
+      <span class="sidebar-icon">📥</span>
+      <span>Veri Entegrasyonu</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="s3SettingsView">
+      <span class="sidebar-icon">🗄️</span>
+      <span>S3 / WORM Entegrasyonu</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="elasticsearchSettingsView">
+      <span class="sidebar-icon">🔎</span>
+      <span>Elasticsearch Entegrasyonu</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="proxySettingsView">
+      <span class="sidebar-icon">🌐</span>
+      <span>Proxy Ayarları</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="kamuSmSettingsView">
+      <span class="sidebar-icon">🔏</span>
+      <span>Kamu SM Zaman Damgası</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="syslogSettingsView">
+      <span class="sidebar-icon">📡</span>
+      <span>Syslog Entegrasyonu</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="ntpSettingsView">
+      <span class="sidebar-icon">⏱️</span>
+      <span>NTP & Zaman Ayarları</span>
+    </div>
+    <div class="sidebar-nav-item" data-view="generalSettingsView">
+      <span class="sidebar-icon">ℹ️</span>
+      <span>Sistem Bilgisi</span>
+    </div>
+  </aside>
+
+  <!-- =========================================================================
+       MAIN CONTENT CONTAINER
+       ========================================================================= -->
+  <main id="mainContent" class="main-content">
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 1: STANDALONE RANGE VERIFICATION
+         ----------------------------------------------------------------------- -->
+    <section id="rangeVerifyView" class="view-section active">
+      <div class="page-header">
+        <h2 class="page-title">Aralık Toplu Doğrulama (Standalone)</h2>
+        <p class="page-subtitle">WORM nesne kilidi, Merkle kök hashi ve Elasticsearch olay kayıtlarını doğrudan çapraz doğrulayın.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Doğrulama Parametreleri</div>
+        <form id="rangeVerifyForm">
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="verifySource">Veri Akışı / Kaynak (Source)</label>
+              <select id="verifySource" class="form-select">
+                <option value="audit-events">audit-events (Denetim Kayıtları)</option>
+                <option value="syslog">syslog (Sistem Günlükleri)</option>
+                <option value="financial-ledger">financial-ledger (Mali Kayıtlar)</option>
+                <option value="app-security">app-security (Uygulama Güvenliği)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="verifyPartition">Bölüm / Partition</label>
+              <input type="number" id="verifyPartition" class="form-input" value="0" min="0">
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="verifyStartTime">Başlangıç Zamanı (UTC)</label>
+              <input type="datetime-local" id="verifyStartTime" class="form-input" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="verifyEndTime">Bitiş Zamanı (UTC)</label>
+              <input type="datetime-local" id="verifyEndTime" class="form-input" required>
+            </div>
+          </div>
+
+          <!-- Quick Presets -->
+          <div style="margin-bottom: 20px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <span style="font-size: 12px; font-weight: 600; color: var(--text-secondary);">Hızlı Seçim:</span>
+            <button type="button" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="setTimePreset(1)">Son 1 Saat</button>
+            <button type="button" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="setTimePreset(24)">Son 24 Saat</button>
+            <button type="button" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="setTimePreset(168)">Son 7 Gün</button>
+            <button type="button" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="setTimePreset(720)">Son 30 Gün</button>
+          </div>
+
+          <!-- Actions -->
+          <div style="display: flex; gap: 12px; align-items: center;">
+            <button type="button" id="btnEstimateScope" class="btn btn-secondary">
+              🔍 Kapsam Tahmini Yap
+            </button>
+            <button type="submit" id="btnStartVerify" class="btn btn-primary">
+              🛡️ Doğrulamayı Başlat
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Scope Estimation Card -->
+      <div id="estimateCard" class="card" style="display: none;">
+        <div class="card-title">Kapsam ve Hacim Tahmini</div>
+        <div class="grid-4">
+          <div class="stat-box">
+            <div class="stat-label">Tahmini Pencere Sayısı</div>
+            <div id="estWindows" class="stat-value">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Tahmini Grup Sayısı</div>
+            <div id="estGroups" class="stat-value">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Tahmini Doğrulama Süresi</div>
+            <div id="estDuration" class="stat-value">0 sn</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Kapsam Durumu</div>
+            <div id="estStatus" class="stat-value" style="font-size: 16px; color: var(--success-text);">Uygun</div>
+          </div>
+        </div>
+        <div id="estWarningNotice" class="login-alert danger" style="display: none;">
+          ⚠️ <strong>Yüksek Hacim Uyarısı:</strong> <span id="estWarningText"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 2: SEARCH SCREEN & BULK VERIFY SHORTCUT
+         ----------------------------------------------------------------------- -->
+    <section id="searchView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">Elasticsearch Günlük Araması & Doğrulama Kısayolu</h2>
+        <p class="page-subtitle">PIT (Point-in-Time) ve search_after altyapısıyla sorgulanan olayları doğrudan doğrulama kuyruğuna aktarın.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Filtreleme ve Arama Kriterleri</div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label class="form-label" for="searchQuery">Arama Sorgusu (KQL / Serbest Metin)</label>
+            <input type="text" id="searchQuery" class="form-input" placeholder='Örn: status: 500 OR action: "auth_failure"'>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="searchIndexSelect">Elasticsearch İndeksi</label>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <select id="searchIndexSelect" class="form-select" style="flex: 1;">
+                <option value="">Varsayılan Pattern</option>
+                <option value="*">Tüm İndeksler (*)</option>
+                <option value="__custom__">✏️ Özel İndeks / Wildcard Pattern Gir...</option>
+              </select>
+              <button type="button" id="btnRefreshEsIndices" class="btn btn-secondary" title="Elasticsearch kümesinden indeks listesini yenile" style="white-space: nowrap; padding: 8px 12px;">
+                🔄 Yenile
+              </button>
+            </div>
+            <input type="text" id="searchIndexCustom" class="form-input" placeholder="Örn: logs-2026.*, filebeat-*, index1,index2" style="display: none; margin-top: 8px;">
+            <small id="searchIndexHint" style="color: var(--text-muted); font-size: 11px; display: block; margin-top: 4px;">
+              Kümedeki indeksler otomatik yüklenir; isterseniz tekil indeks veya wildcard deseni seçebilirsiniz.
+            </small>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="form-group">
+            <label class="form-label" for="searchSource">Kaynak Akış</label>
+            <select id="searchSource" class="form-select">
+              <option value="*">Tümü (Kaynak Filtresiz)</option>
+              <option value="audit-events">audit-events</option>
+              <option value="syslog">syslog</option>
+              <option value="financial-ledger">financial-ledger</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="searchStartTime">Başlangıç Zamanı (UTC)</label>
+            <input type="datetime-local" id="searchStartTime" class="form-input">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="searchEndTime">Bitiş Zamanı (UTC)</label>
+            <input type="datetime-local" id="searchEndTime" class="form-input">
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 12px;">
+          <button type="button" id="btnRunSearch" class="btn btn-secondary">
+            🔎 Sorgula
+          </button>
+        </div>
+      </div>
+
+      <!-- Action Banner: Bulk Verify Shortcut -->
+      <div class="search-action-banner">
+        <div>
+          <div style="font-weight: 700; font-size: 15px;">Arama Sonuçları İçin Bütünlük Güvencesi</div>
+          <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 2px;">
+            Mevcut arama aralığındaki tüm kayıtlar için kriptografik WORM & Merkle doğrulama işi başlatın.
+          </div>
+        </div>
+        <button type="button" id="btnSearchVerifyShortcut" class="btn btn-primary" style="font-size: 14px; padding: 10px 20px;">
+          ⚡ Bu Aralığı Toplu Doğrula
+        </button>
+      </div>
+
+      <!-- Sample Stream Table -->
+      <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <div class="card-title" style="margin-bottom: 0;">Arama Sonuçları (Elasticsearch 9.x)</div>
+          <span id="searchResultStats" class="badge badge-neutral" style="font-size: 11px;">Sorgu Bekleniyor</span>
+        </div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Offset</th>
+                <th>LogAppendTime (UTC)</th>
+                <th>İndeks</th>
+                <th>Kaynak</th>
+                <th>Sıra No (Seq)</th>
+                <th>Özet Veri (Payload Snippet)</th>
+                <th>Bütünlük Durumu</th>
+                <th id="thSearchKamuSmStatus" class="col-kamusm" style="display: none;">KamuSM İmza Durumu</th>
+              </tr>
+            </thead>
+            <tbody id="searchResultsTableBody">
+              <tr>
+                <td colspan="7" style="text-align: center; color: var(--text-muted); padding: 24px;">
+                  🔎 Sorgulamak istediğiniz kriterleri belirleyip <strong>"Sorgula"</strong> butonuna basınız.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 3: ACTIVE JOBS & RESULTS DASHBOARD
+         ----------------------------------------------------------------------- -->
+    <section id="jobsView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">İş Takibi & Doğrulama Dashboard'u</h2>
+        <p class="page-subtitle">Arka planda yürütülen doğrulama işlerinin ilerleme durumu, kalan süre (ETA) ve ayrıntılı sonuç raporları.</p>
+      </div>
+
+      <!-- Active Job Progress Card -->
+      <div id="activeJobCard" class="card progress-card" style="display: none;">
+        <div class="progress-header">
+          <div>
+            <span style="font-size: 11px; text-transform: uppercase; font-weight: 700; color: var(--primary);">
+              Çalışan Doğrulama İşi
+            </span>
+            <div id="activeJobId" style="font-size: 16px; font-weight: 700; margin-top: 2px;">job_12345</div>
+            <div id="activeJobScope" style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">
+              Kaynak: audit-events | Bölüm: 0
+            </div>
+          </div>
+          <button type="button" id="btnCancelActiveJob" class="btn btn-danger" style="padding: 6px 12px; font-size: 12px;">
+            🛑 İşi İptal Et
+          </button>
+        </div>
+
+        <div class="progress-bar-bg">
+          <div id="activeJobProgressBar" class="progress-bar-fill" style="width: 0%;"></div>
+        </div>
+
+        <div class="progress-stats">
+          <span>İlerleme: <strong id="activeJobPercent">0%</strong></span>
+          <span>İşlenen Pencere: <strong id="activeJobWindows">0 / 0</strong></span>
+          <span>İşlenen Grup: <strong id="activeJobGroups">0</strong></span>
+          <span>Tahmini Kalan Süre: <strong id="activeJobEta">0 sn</strong></span>
+        </div>
+      </div>
+
+      <!-- Alarm Box on Corruption -->
+      <div id="alarmBox" class="alarm-box" style="display: none;">
+        <div class="alarm-title">
+          <span>🚨 KRİTİK GÜVENLİK ALARMI: BOZULMA TESPİT EDİLDİ</span>
+        </div>
+        <div id="alarmDetails" style="font-size: 13.5px; line-height: 1.5;">
+          Doğrulama sırasında mühürlenmiş WORM verisi ile Elasticsearch indeksindeki kayıtlar arasında uyumsuzluk saptandı. Kayıtlar değiştirilmiş veya tahrif edilmiş olabilir!
+        </div>
+      </div>
+
+      <!-- Completed Verification Results Card -->
+      <div id="resultsCard" class="card" style="display: none;">
+        <div class="card-title">
+          <span>Doğrulama Sonuç Raporu</span>
+          <span id="resultsStatusBadge" class="badge badge-success" style="font-size: 14px; padding: 6px 14px;">
+            DOĞRULANDI (TAM)
+          </span>
+        </div>
+
+        <!-- Dual Signature Verification Status -->
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; margin-bottom: 20px;">
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            <div style="display: flex; align-items: center; justify-content: space-between;">
+              <span style="font-size: 13px; color: var(--text-primary);">🛡️ <strong>Platform Bütünlüğü (Merkle & ECDSA Platform İmzası):</strong></span>
+              <span id="platformVerifyBadge" class="badge badge-success">✓ GEÇERLİ</span>
+            </div>
+            <div id="kamuSmResultRow" style="display: none; align-items: center; justify-content: space-between; border-top: 1px dashed var(--border-color); padding-top: 8px;">
+              <span style="font-size: 13px; color: var(--text-primary);">🔏 <strong>Kamu SM Nitelikli Zaman Damgası (TÜBİTAK UEKAE):</strong></span>
+              <span id="kamuSmVerifyBadge" class="badge badge-success">✓ GEÇERLİ</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scope and Boundaries -->
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; margin-bottom: 20px; font-size: 12.5px;">
+          <div style="font-weight: 600; margin-bottom: 6px; color: var(--text-primary);">Kapsam ve Pencere Sınırları:</div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px;">
+            <div>İstenen Aralık: <strong id="resRequestedRange">-</strong></div>
+            <div>Fiili Pencere Aralığı: <strong id="resActualRange">-</strong></div>
+            <div>Kaynak & Bölüm: <strong id="resSourcePartition">-</strong></div>
+            <div>Sınır Pencere Notu: <strong id="resBoundaryNote">Tam 5-dk hizalama</strong></div>
+          </div>
+        </div>
+
+        <!-- Stat Grid -->
+        <div class="grid-4">
+          <div class="stat-box">
+            <div class="stat-label">Toplam Olay Sayısı</div>
+            <div id="resTotalEvents" class="stat-value">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Doğrulanan Grup</div>
+            <div id="resTotalGroups" class="stat-value">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Yetkili Değişiklik</div>
+            <div id="resAlterations" class="stat-value" style="color: var(--warning-text);">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Bozulma / Tahrifat</div>
+            <div id="resCorruptions" class="stat-value" style="color: var(--danger-text);">0</div>
+          </div>
+        </div>
+
+        <!-- Neutral unsealed notice -->
+        <div id="neutralWindowsNotice" style="display: none; background-color: var(--neutral-badge-bg); color: var(--neutral-badge-text); padding: 10px 14px; border-radius: var(--radius-sm); font-size: 12px; margin-bottom: 16px;">
+          ℹ️ Bu aralıkta henüz mühürlenmemiş (aktif açık pencere) veya saklama süresi dolmuş pencereler yer almaktadır. Bu pencereler <strong>NÖTR</strong> olarak değerlendirilmiştir.
+        </div>
+
+        <!-- Redaction Notice for Restricted Users -->
+        <div id="redactionNotice" class="login-alert info" style="display: none;">
+          🔒 <strong>Erişim Kısıtlı:</strong> Bu kaynaktaki olay içeriklerini görüntüleme yetkiniz bulunmamaktadır. Yalnızca doğrulama sayıları ve sonuçları listelenmektedir.
+        </div>
+
+        <!-- Download Buttons -->
+        <div style="display: flex; gap: 12px; margin-bottom: 24px;">
+          <a id="btnDownloadPdf" href="#" class="btn btn-primary" target="_blank">
+            📄 report.pdf İndir
+          </a>
+          <a id="btnDownloadZip" href="#" class="btn btn-secondary" target="_blank">
+            📦 evidence_pack.zip İndir
+          </a>
+        </div>
+
+        <!-- Groups Breakdown Table -->
+        <div class="card-title" style="font-size: 14px;">Zaman Pencereleri & Grup Dağılımı</div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Pencere Başlangıç - Bitiş (UTC)</th>
+                <th>Grup ID</th>
+                <th>Olay Sayısı</th>
+                <th>ES Kök Hash</th>
+                <th>WORM Kök Hash</th>
+                <th>Bütünlük Kararı</th>
+              </tr>
+            </thead>
+            <tbody id="groupsBreakdownTableBody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Recent Jobs History Table -->
+      <div class="card" style="margin-top: 24px;">
+        <div class="card-title">
+          <span>Doğrulama İşleri Geçmişi</span>
+          <button type="button" class="btn btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="loadJobsHistory()">
+            🔄 Yenile
+          </button>
+        </div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>İş ID</th>
+                <th>Kullanıcı</th>
+                <th>Kaynak / Bölüm</th>
+                <th>Zaman Aralığı</th>
+                <th>Durum</th>
+                <th>İlerleme</th>
+                <th>Oluşturulma</th>
+                <th>İşlemler</th>
+              </tr>
+            </thead>
+            <tbody id="jobsHistoryTableBody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 4: USER SETTINGS (MANAGEMENT)
+         ----------------------------------------------------------------------- -->
+    <section id="userSettingsView" class="view-section">
+      <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <div>
+          <h2 class="page-title">Kullanıcı Yönetimi</h2>
+          <p class="page-subtitle">Sistem kullanıcıları, atanmış roller, hesap kilit durumları ve kimlik doğrulama kanalları.</p>
+        </div>
+        <button type="button" id="btnOpenAddUserModal" class="btn btn-primary">
+          ➕ Yeni Kullanıcı Ekle
+        </button>
+      </div>
+
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Kullanıcı Adı</th>
+                <th>Doğrulama Kanalı</th>
+                <th>Roller</th>
+                <th>Hesap Durumu</th>
+                <th>Hatalı Girişler</th>
+                <th>Elastic Kullanıcı Eşleme</th>
+                <th>Kayıt Tarihi</th>
+                <th>İşlemler</th>
+              </tr>
+            </thead>
+            <tbody id="usersTableBody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 5: AUTHENTICATION SETTINGS
+         ----------------------------------------------------------------------- -->
+    <section id="authSettingsView" class="view-section">
+      <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <div>
+          <h2 class="page-title">Kimlik Doğrulama Ayarları</h2>
+          <p class="page-subtitle">Kurumsal dizin servisleri (LDAP/LDAPS), SAML 2.0 SSO, OpenID Connect ve güvenlik parametreleri.</p>
+        </div>
+        <button type="button" id="btnOpenAddAuthProviderModal" class="btn btn-primary admin-only-btn" onclick="openAddAuthProviderModal()">
+          ➕ Yeni Sağlayıcı Ekle
+        </button>
+      </div>
+
+      <!-- Admin Only Role Warning Banner -->
+      <div id="authAdminWarning" class="alarm-box info" style="display: none; animation: none; margin-bottom: 20px;">
+        <div class="alarm-title" style="color: var(--accent-primary);">
+          🔒 Yetki Bildirimi: Görüntüleme Modu
+        </div>
+        <div style="font-size: 13px;">
+          Kimlik doğrulama kanallarını ve güvenlik parametrelerini yalnızca <strong>sistem yöneticisi (admin)</strong> rolüne sahip kullanıcılar değiştirebilir. Diğer roller yalnızca konfigürasyon durumlarını izleyebilir.
+        </div>
+      </div>
+
+      <!-- Line-by-Line Identity Providers List Table Card -->
+      <div class="card" style="margin-bottom: 24px;">
+        <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <span>Kayıtlı Kimlik Doğrulama Sağlayıcıları (Identity Providers)</span>
+          <span id="authProvidersCountBadge" class="badge badge-info" style="font-size: 11.5px;">-- Sağlayıcı</span>
+        </div>
+
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Sağlayıcı Adı &amp; Türü</th>
+                <th>Sunucu / Endpoint Bilgisi</th>
+                <th>Bağlantı &amp; Sağlık Durumu</th>
+                <th>Son Sınama Zamanı</th>
+                <th>Doğrulanan Kullanıcı</th>
+                <th>İşlemler</th>
+                <th style="text-align: right;">Durum</th>
+              </tr>
+            </thead>
+            <tbody id="authProvidersTableBody">
+              <!-- Dynamically populated line-by-line -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Yerel Güvenlik ve Şifreleme Parametreleri</div>
+
+        <form id="authSettingsForm">
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="authLockoutThreshold">Brute-Force Kilitleme Eşiği</label>
+              <select id="authLockoutThreshold" class="form-select">
+                <option value="3">3 Hatalı Deneme (Sıkı Güvenlik)</option>
+                <option value="5" selected>5 Hatalı Deneme (Standart)</option>
+                <option value="10">10 Hatalı Deneme (Esnek)</option>
+              </select>
+              <small style="color: var(--text-muted); font-size: 11px;">Belirtilen sayıda başarısız girişte hesap otomatik kilitlenir.</small>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="authPbkdf2Iterations">PBKDF2 Hash İterasyon Sayısı</label>
+              <select id="authPbkdf2Iterations" class="form-select">
+                <option value="100000" selected>100,000 İterasyon (Önerilen)</option>
+                <option value="200000">200,000 İterasyon (Yüksek Güvenlik)</option>
+                <option value="300000">300,000 İterasyon (Maksimum Koruma)</option>
+              </select>
+              <small style="color: var(--text-muted); font-size: 11px;">PBKDF2-HMAC-SHA256 anahtar türetme iterasyon sayısı.</small>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="authSessionDuration">Oturum Süresi (Session Timeout)</label>
+              <select id="authSessionDuration" class="form-select">
+                <option value="1">1 Saat</option>
+                <option value="8">8 Saat (Mesai Süresi)</option>
+                <option value="24" selected>24 Saat (1 Gün)</option>
+                <option value="72">72 Saat (3 Gün)</option>
+                <option value="168">168 Saat (7 Gün)</option>
+              </select>
+              <small style="color: var(--text-muted); font-size: 11px;">Kullanıcı token'ının geçerlilik süresi.</small>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="authMinPasswordLength">Minimum Parola Uzunluğu</label>
+              <input type="number" id="authMinPasswordLength" class="form-input" value="6" min="4" max="32">
+              <small style="color: var(--text-muted); font-size: 11px;">Kullanıcı parolaları için minimum karakter sayısı.</small>
+            </div>
+          </div>
+
+          <div style="margin-top: 16px;">
+            <button type="submit" id="btnSaveAuthSettings" class="btn btn-primary">
+              💾 Ayarları Kaydet
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW: DATA INGESTION SETTINGS (KAFKA & LOGSTASH)
+         ----------------------------------------------------------------------- -->
+    <section id="ingestionSettingsView" class="view-section">
+      <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <div>
+          <h2 class="page-title">Veri Entegrasyonu (Data Ingestion)</h2>
+          <p class="page-subtitle">Apache Kafka tüketici bağlantıları ve Logstash giriş dinleyicileri üzerinden mühürlenecek log akışlarının yapılandırılması ve gerçek zamanlı sağlık takibi.</p>
+        </div>
+        <button type="button" id="btnOpenAddIngestionModal" class="btn btn-primary admin-only-btn">
+          ➕ Yeni Entegrasyon Ekle
+        </button>
+      </div>
+
+      <!-- Admin Only Role Warning Banner -->
+      <div id="ingestionAdminWarning" class="alarm-box info" style="display: none; animation: none; margin-bottom: 20px;">
+        <div class="alarm-title" style="color: var(--accent-primary);">
+          🔒 Yetki Bildirimi: Görüntüleme Modu
+        </div>
+        <div style="font-size: 13px;">
+          Veri entegrasyonlarını (Ekleme, Düzenleme, Silme ve Etkinleştirme) yalnızca <strong>sistem yöneticisi (admin)</strong> rolüne sahip kullanıcılar değiştirebilir. Diğer roller yalnızca sağlık durumunu ve metrikleri izleyebilir.
+        </div>
+      </div>
+
+      <!-- Health Status SLA Thresholds Legend -->
+      <div class="card" style="padding: 14px 18px; margin-bottom: 20px; background-color: var(--bg-subtle);">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+          <div style="font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px;">
+            <span>⏱️</span> Veri Akışı Sağlık Eşikleri:
+          </div>
+          <div style="display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; align-items: center;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="badge badge-success" style="padding: 3px 8px;">🟢 Sağlıklı</span>
+              <span style="color: var(--text-secondary);">&lt; 3 dk (Veri Akışı Normal)</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="badge badge-warning" style="padding: 3px 8px;">🟡 Gecikme Var</span>
+              <span style="color: var(--text-secondary);">3 - 10 dk arası (Gecikme Uyarısı)</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="badge badge-danger" style="padding: 3px 8px;">🔴 Kritik</span>
+              <span style="color: var(--text-secondary);">&ge; 10 dk (Veri Akışı Kesildi)</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="badge badge-neutral" style="padding: 3px 8px;">⚪ Pasif</span>
+              <span style="color: var(--text-secondary);">Devre Dışı</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Line-by-Line Integrations List Table Card -->
+      <div class="card">
+        <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <span>Kayıtlı Veri Entegrasyonları</span>
+          <span id="integrationsCountBadge" class="badge badge-info" style="font-size: 11.5px;">-- Entegrasyon</span>
+        </div>
+
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Entegrasyon Adı &amp; Türü</th>
+                <th>Hedef / Bağlantı Bilgisi</th>
+                <th>Sağlık Durumu (Health)</th>
+                <th>Son Veri Zamanı</th>
+                <th>Toplam Olay</th>
+                <th>İşlemler</th>
+                <th style="text-align: right;">Durum</th>
+              </tr>
+            </thead>
+            <tbody id="integrationsTableBody">
+              <!-- Dynamically populated line-by-line -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Information & Architecture Banner -->
+      <div class="card" style="margin-top: 20px; border-left: 4px solid var(--accent-primary);">
+        <div style="display: flex; gap: 14px; align-items: flex-start;">
+          <span style="font-size: 24px;">🛡️</span>
+          <div>
+            <div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">SignaP Veri Akışı ve Mühürleme Mimarisi</div>
+            <p style="font-size: 13px; line-height: 1.6; color: var(--text-secondary); margin: 0;">
+              SignaP, Kafka veya Logstash üzerinden akan ham log kayıtlarının yükünü (payload) bünyesinde depolamaz.
+              Gelen olay akışları bellekte RFC 8785 (JCS) ile kanonikleştirilerek 5 dakikalık gruplar halinde RFC 6962 Merkle ağacına dönüştürülür.
+              Yalnızca hesaplanan <strong>Merkle kök hash'i, offset aralığı ve dijital imzalar</strong> WORM S3 Object Lock üzerinde değişmez biçimde kilitlenir; ham veriler bağımsız olarak Elasticsearch üzerinde barındırılır.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 6: S3 / WORM INTEGRATION SETTINGS
+         ----------------------------------------------------------------------- -->
+    <section id="s3SettingsView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">S3 / WORM Nesne Kilidi Entegrasyonu</h2>
+        <p class="page-subtitle">S3 Object Lock (Compliance/Governance modu) ile tahrifata kapalı mühür depolama yapılandırması.</p>
+      </div>
+
+      <div class="card">
+        <!-- S3 / WORM Integration Enable / Disable Toggle -->
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-weight: 700; font-size: 14px;">S3 / WORM Nesne Kilidi Senkronizasyonu</span>
+                <span id="s3StatusBadge" class="badge badge-neutral" style="font-size: 11px;">⚪ Yapılandırılmadı / Pasif</span>
+              </div>
+              <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 4px;">
+                Aktif edildiğinde, mühürlenen bloklar ve Merkle kökleri arka planda S3 Object Lock kasasına eşzamanlanır. Pasifken mühürler yerel WORM depolama kuyruğunda bekletilir.
+              </div>
+            </div>
+            <div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="chkS3Enabled">
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-title">WORM Depolama Parametreleri</div>
+        <form id="s3SettingsForm">
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="s3Endpoint">S3 Endpoint URL</label>
+              <input type="text" id="s3Endpoint" class="form-input" placeholder="https://s3.eu-central-1.amazonaws.com" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="s3Bucket">Bucket Adı</label>
+              <input type="text" id="s3Bucket" class="form-input" placeholder="signap-audit-worm-vault" required>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="s3Mode">Object Lock Modu</label>
+              <select id="s3Mode" class="form-select">
+                <option value="COMPLIANCE" selected>COMPLIANCE (Kök kullanıcı dahi silemez)</option>
+                <option value="GOVERNANCE">GOVERNANCE (Yönetici istisnası)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="s3Retention">Yasal Saklama Süresi (Gün)</label>
+              <input type="number" id="s3Retention" class="form-input" value="365" min="1">
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 12px; margin-top: 8px;">
+            <button type="button" id="btnTestS3" class="btn btn-secondary">
+              🔌 Bağlantıyı Sına
+            </button>
+            <button type="submit" id="btnSaveS3" class="btn btn-primary">
+              💾 S3 Yapılandırmasını Kaydet
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW: ELASTICSEARCH INTEGRATION SETTINGS
+         ----------------------------------------------------------------------- -->
+    <section id="elasticsearchSettingsView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">Elasticsearch Entegrasyonu</h2>
+        <p class="page-subtitle">Log sorgulama, PIT (Point-in-Time) taraması ve aralık eşleme için merkezi Elasticsearch 9.x kümesi API erişimi yapılandırması.</p>
+      </div>
+
+      <div class="card">
+        <!-- Enable / Disable Toggle -->
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-weight: 700; font-size: 14px;">Elasticsearch API Entegrasyonu</span>
+                <span id="esStatusBadge" class="badge badge-neutral" style="font-size: 11px;">⚪ Yapılandırılmadı / Pasif</span>
+              </div>
+              <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 4px;">
+                Aktif edildiğinde, "Arama & Kısayol" ekranından yapılan aramalar ve aralık eşleme sorguları yapılandırılan bu tekil Elasticsearch kümesine API üzerinden iletilir.
+              </div>
+            </div>
+            <div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="chkEsEnabled">
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-title">Elasticsearch API Bağlantı Parametreleri</div>
+        <form id="esSettingsForm">
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="esEndpoint">Küme (Cluster) Endpoint URL</label>
+              <input type="text" id="esEndpoint" class="form-input" value="" placeholder="https://es-cluster.kurum.local:9200">
+              <small style="color: var(--text-muted); font-size: 11px;">Elasticsearch REST API ana erişim adresi ve portu (Örn: https://es-cluster.kurum.local:9200).</small>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="esAuthType">Kimlik Doğrulama Türü</label>
+              <select id="esAuthType" class="form-select">
+                <option value="api_key" selected>API Anahtarı (Elasticsearch ApiKey)</option>
+                <option value="basic">Temel Kimlik Doğrulama (Kullanıcı Adı / Parola)</option>
+              </select>
+              <small style="color: var(--text-muted); font-size: 11px;">Önerilen: REST API yetkilendirmesi için ApiKey erişimi.</small>
+            </div>
+          </div>
+
+          <div id="esApiKeyGroup" class="form-group">
+            <label class="form-label" for="esApiKey">Elasticsearch API Anahtarı (ApiKey)</label>
+            <div style="position: relative;">
+              <input type="password" id="esApiKey" class="form-input" value="" placeholder="Base64 kodlanmış ApiKey dizesi">
+              <button type="button" id="btnToggleEsApiKey" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; font-size: 14px;" title="Göster/Gizle">👁️</button>
+            </div>
+            <small style="color: var(--text-muted); font-size: 11px;">HTTP <code>Authorization: ApiKey &lt;token&gt;</code> başlığı ile iletilir.</small>
+          </div>
+
+          <div id="esBasicAuthGroup" class="grid-2" style="display: none;">
+            <div class="form-group">
+              <label class="form-label" for="esUsername">Kullanıcı Adı</label>
+              <input type="text" id="esUsername" class="form-input" placeholder="elastic">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="esPassword">Parola</label>
+              <input type="password" id="esPassword" class="form-input" placeholder="••••••••">
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="esIndexPattern">Varsayılan İndeks / Veri Akışı Deseni</label>
+              <input type="text" id="esIndexPattern" class="form-input" value="audit-events*, logs-*" placeholder="audit-events*, logs-*" required>
+              <small style="color: var(--text-muted); font-size: 11px;">Sorgulanacak indeks deseni veya veri akışı (Data Stream).</small>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="esTimeout">Bağlantı Zaman Aşımı (Saniye)</label>
+              <input type="number" id="esTimeout" class="form-input" value="30" min="5" max="120">
+              <small style="color: var(--text-muted); font-size: 11px;">REST API istekleri için HTTP timeout süresi.</small>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top: 6px;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px;">
+              <input type="checkbox" id="chkEsSslVerify" checked>
+              <span>TLS / SSL Sertifika Doğrulamasını Zorunlu Kıl</span>
+            </label>
+          </div>
+
+          <div style="display: flex; gap: 12px; margin-top: 16px;">
+            <button type="button" id="btnTestEs" class="btn btn-secondary">
+              🔌 Bağlantıyı Sına
+            </button>
+            <button type="submit" id="btnSaveEs" class="btn btn-primary">
+              💾 Elasticsearch Yapılandırmasını Kaydet
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Cluster Status and Telemetry Card -->
+      <div class="card" id="esClusterInfoCard">
+        <div class="card-title">Elasticsearch Küme Durumu ve Telemetri</div>
+        <div class="grid-3" style="margin-top: 10px;">
+          <div style="background: var(--bg-subtle); padding: 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;">Küme Sağlığı</div>
+            <div id="esClusterHealth" style="font-size: 16px; font-weight: 700; margin-top: 4px; color: var(--text-muted);">- (Bilinmiyor)</div>
+          </div>
+          <div style="background: var(--bg-subtle); padding: 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;">Küme Adı & Sürüm</div>
+            <div id="esClusterVersion" style="font-size: 14px; font-weight: 700; margin-top: 4px; color: var(--text-muted);">- (Yapılandırılmadı)</div>
+          </div>
+          <div style="background: var(--bg-subtle); padding: 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;">Doğrulama Desteği</div>
+            <div id="esClusterSupport" style="font-size: 14px; font-weight: 700; margin-top: 4px; color: var(--text-muted);">-</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Elasticsearch Yetkili Müdahale & Veri Bütünlüğü Tespit Kuralları -->
+      <div class="card" id="esDetectionRulesCard" style="margin-top: 24px;">
+        <div style="margin-bottom: 14px;">
+          <div class="card-title" style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px;">
+            <span>🛡️</span>
+            <span>Yetkili Müdahale & Veri Bütünlüğü Tespit Kuralları (Elasticsearch Detection Rules)</span>
+          </div>
+          <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin: 0;">
+            Bu kurallar, Elasticsearch kümesinde barındırılan log verilerine veya sistem konfigürasyonuna yetkili kullanıcılar veya servis hesapları tarafından yapılabilecek yetkisiz/olağandışı müdahaleleri (veri güncelleme, silme, indeks yok etme, ILM/pipeline manipülasyonu veya güvenlik yetkileri değişikliği) saptayan ve anında alarm üreten Elastic Security / SIEM tespit kurallarıdır. Kuralları Kibana / Elastic Security Detection Rules veya SIEM korelasyon motorunuza ekleyerek veri bütünlüğünüzü proaktif olarak izleyebilirsiniz.
+          </p>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 16px; margin-top: 16px;">
+          <!-- Kural 1 -->
+          <div class="rule-box-card">
+            <div class="rule-box-header">
+              <div>
+                <span class="rule-badge">Kural 1</span>
+                <strong style="font-size: 13.5px; color: var(--text-primary);">Yetkili Kullanıcı Tarafından Log Verisi Değiştirme veya Silme Girişimi (Doc Update / Delete)</strong>
+                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 3px;">
+                  Log indekslerindeki mevcut kayıtları güncelleme (update), silme (delete) veya sorguyla toplu silme (delete_by_query) eylemlerini tespit eder.
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm btn-copy-rule" onclick="copyRuleCode('esRuleCode1', this)">
+                📋 Hızlı Kopyala
+              </button>
+            </div>
+            <textarea id="esRuleCode1" class="rule-textarea" readonly rows="10">data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.event_type : "access_granted"
+and elasticsearch.audit.action : (
+    "indices:data/write/update"
+    or "indices:data/write/delete"
+    or "indices:data/write/update/byquery"
+    or "indices:data/write/delete/byquery"
+    or "indices:data/write/index:op_type/index"
+)
+and elasticsearch.audit.indices : *logs-*
+and not user.name : _*</textarea>
+          </div>
+
+          <!-- Kural 2 -->
+          <div class="rule-box-card">
+            <div class="rule-box-header">
+              <div>
+                <span class="rule-badge">Kural 2</span>
+                <strong style="font-size: 13.5px; color: var(--text-primary);">Yetkili Kullanıcı Tarafından İndeks veya Veri Akışı Silme (Index / Data Stream Delete)</strong>
+                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 3px;">
+                  Log indekslerinin (indices:admin/delete) veya veri akışlarının (data_stream/delete) doğrudan silinerek kanıtların yok edilmesini tespit eder.
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm btn-copy-rule" onclick="copyRuleCode('esRuleCode2', this)">
+                📋 Hızlı Kopyala
+              </button>
+            </div>
+            <textarea id="esRuleCode2" class="rule-textarea" readonly rows="8">data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.event_type : "access_granted"
+and elasticsearch.audit.action : (
+    "indices:admin/delete"
+    or "indices:admin/data_stream/delete"
+)
+and elasticsearch.audit.indices : *logs-*
+and not user.name : _*</textarea>
+          </div>
+
+          <!-- Kural 3 -->
+          <div class="rule-box-card">
+            <div class="rule-box-header">
+              <div>
+                <span class="rule-badge">Kural 3</span>
+                <strong style="font-size: 13.5px; color: var(--text-primary);">Küme Ayarları, Şablon, ILM ve Pipeline Manipülasyonu (Cluster & ILM Tampering)</strong>
+                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 3px;">
+                  Log saklama süresi (ILM), ingest pipeline'lar, indeks şablonları, snapshot veya repository tanımlarının değiştirilmesini veya silinmesini saptar.
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm btn-copy-rule" onclick="copyRuleCode('esRuleCode3', this)">
+                📋 Hızlı Kopyala
+              </button>
+            </div>
+            <textarea id="esRuleCode3" class="rule-textarea" readonly rows="18">data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.event_type : "access_granted"
+and elasticsearch.audit.action : (
+    "cluster:admin/settings/update"
+    or "cluster:admin/ilm/put"
+    or "cluster:admin/ilm/delete"
+    or "cluster:admin/ingest/pipeline/put"
+    or "cluster:admin/ingest/pipeline/delete"
+    or "indices:admin/index_template/put"
+    or "indices:admin/index_template/delete"
+    or "cluster:admin/component_template/put"
+    or "indices:admin/settings/update"
+    or "indices:admin/data_stream/modify"
+    or "indices:admin/close"
+    or "cluster:admin/snapshot/delete"
+    or "cluster:admin/repository/put"
+    or "cluster:admin/repository/delete"
+)
+and not user.name : _*</textarea>
+          </div>
+
+          <!-- Kural 4 -->
+          <div class="rule-box-card">
+            <div class="rule-box-header">
+              <div>
+                <span class="rule-badge">Kural 4</span>
+                <strong style="font-size: 13.5px; color: var(--text-primary);">Güvenlik, Rol, Kullanıcı ve API Anahtarı Manipülasyonu (Security & RBAC Tampering)</strong>
+                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 3px;">
+                  Elasticsearch X-Pack güvenlik rolleri, kullanıcı hesapları, role mapping veya API anahtarları üzerinde yetki yükseltme veya silme girişimlerini yakalar.
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm btn-copy-rule" onclick="copyRuleCode('esRuleCode4', this)">
+                📋 Hızlı Kopyala
+              </button>
+            </div>
+            <textarea id="esRuleCode4" class="rule-textarea" readonly rows="10">data_stream.dataset : "elasticsearch.audit"
+and elasticsearch.audit.action : (
+    "cluster:admin/xpack/security/role/put"
+    or "cluster:admin/xpack/security/role/delete"
+    or "cluster:admin/xpack/security/user/put"
+    or "cluster:admin/xpack/security/role_mapping/put"
+    or "cluster:admin/xpack/security/api_key/create"
+    or "cluster:admin/xpack/security/api_key/grant"
+)
+and not user.name : _*</textarea>
+          </div>
+        </div>
+
+        <!-- Önemli Bilgi / Uyarı -->
+        <div style="margin-top: 22px; background-color: var(--warning-bg); color: var(--warning-text); border: 1px solid var(--warning-border); padding: 14px 18px; border-radius: var(--radius-sm); font-size: 13px; display: flex; align-items: flex-start; gap: 12px; line-height: 1.5;">
+          <span style="font-size: 20px; line-height: 1; flex-shrink: 0;">⚠️</span>
+          <div>
+            <strong>Önemli Bilgi / Uyarı:</strong> Kurallarda yer alan <code>*logs-*</code> deseni ve <code>elasticsearch.audit</code> veri akışı varsayılan mimari standartlarına göredir. Bu kuralları SIEM / Elastic Security üzerinde devreye alırken, index'lerin kurumunuz mimarisindeki karşılıklarına (örneğin veri akışı, dataset ve indeks adlandırma formatına) göre düzenleme yapmanız gerekebilir.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW: PROXY SETTINGS
+         ----------------------------------------------------------------------- -->
+    <section id="proxySettingsView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">Proxy Ayarları</h2>
+        <p class="page-subtitle">Kurumsal ağ ve DMZ mimarilerinde Kamu SM, Elasticsearch ve S3/WORM dış bağlantılarının yönlendirileceği HTTP/HTTPS forward proxy yapılandırması.</p>
+      </div>
+
+      <div class="card">
+        <!-- Enable / Disable Toggle -->
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-weight: 700; font-size: 14px;">Kurumsal Proxy Yönlendirmesi</span>
+                <span id="proxyStatusBadge" class="badge badge-neutral" style="font-size: 11px;">⚪ Devre Dışı</span>
+              </div>
+              <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 4px;">
+                Aktif edildiğinde, platformun tüm dış HTTP/HTTPS istekleri (Kamu SM zaman damgası sorguları, kontör kontrolleri ve harici API çağrıları) yapılandırılan proxy üzerinden yönlendirilir.
+              </div>
+            </div>
+            <div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="chkProxyEnabled">
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-title">Proxy Bağlantı Parametreleri</div>
+        <form id="proxySettingsForm">
+          <div class="grid-3">
+            <div class="form-group">
+              <label class="form-label" for="selProxyProtocol">Protokol</label>
+              <select id="selProxyProtocol" class="form-select">
+                <option value="http" selected>HTTP</option>
+                <option value="https">HTTPS</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="txtProxyHost">Proxy Sunucu Adresi / IP</label>
+              <input type="text" id="txtProxyHost" class="form-input" placeholder="10.0.0.1 veya proxy.kurum.local">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="txtProxyPort">Proxy Port</label>
+              <input type="number" id="txtProxyPort" class="form-input" value="8080" placeholder="8080">
+            </div>
+          </div>
+
+          <div class="card-title" style="font-size: 13px; margin-top: 10px; margin-bottom: 8px;">Kimlik Doğrulama (Opsiyonel)</div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="txtProxyUsername">Proxy Kullanıcı Adı (Opsiyonel)</label>
+              <input type="text" id="txtProxyUsername" class="form-input" placeholder="proxy_user">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="txtProxyPassword">Proxy Parolası (Opsiyonel)</label>
+              <div style="position: relative;">
+                <input type="password" id="txtProxyPassword" class="form-input" placeholder="••••••••">
+                <button type="button" id="btnToggleProxyPass" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; font-size: 14px;" title="Göster/Gizle">👁️</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="proxyAlertBox" class="login-alert" style="display: none; margin-top: 15px;"></div>
+
+          <div style="display: flex; gap: 12px; margin-top: 20px;">
+            <button type="button" id="btnTestProxy" class="btn btn-secondary">
+              🌐 Proxy Bağlantısını Test Et
+            </button>
+            <button type="submit" id="btnSaveProxySettings" class="btn btn-primary">
+              💾 Proxy Ayarlarını Kaydet
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW: KAMU SM ZAMAN DAMGASI SETTINGS
+         ----------------------------------------------------------------------- -->
+    <section id="kamuSmSettingsView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">Kamu SM Zaman Damgası Entegrasyonu</h2>
+        <p class="page-subtitle">5070 ve 5651 sayılı kanunlar uyarınca TÜBİTAK Kamu SM Nitelikli Zaman Damgası (TSS / RFC 3161) ile saatlik Epoch mühürleme ve doğrulama.</p>
+      </div>
+
+      <div class="card">
+        <!-- Enable / Disable Toggle -->
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-weight: 700; font-size: 14px;">TÜBİTAK Kamu SM Zaman Damgası Mühürlemesi</span>
+                <span id="kamuSmStatusBadge" class="badge badge-neutral" style="font-size: 11px;">⚪ Devre Dışı</span>
+              </div>
+              <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 4px;">
+                Etkinleştirildiğinde, platformda kapanan her 1 saatlik Epoch için otomatik Kamu SM zaman damgası (.zd) üretilir, sağ üstte kontör göstergesi aktif olur ve doğrulama ekranlarında KamuSM imza durumu sunulur. Devre dışı bırakıldığında sistem yerel ECDSA/Merkle mühürleriyle kesintisiz çalışmaya devam eder.
+              </div>
+            </div>
+            <div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="chkKamuSmEnabled">
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-title">Kamu SM TSS API Parametreleri</div>
+        <form id="kamuSmSettingsForm">
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="txtKamuSmUrl">Zaman Damgası Sunucusu (TSS Address)</label>
+              <input type="text" id="txtKamuSmUrl" class="form-input" value="http://zd.kamusm.gov.tr" placeholder="http://zd.kamusm.gov.tr" required>
+              <small style="color: var(--text-muted); font-size: 11px;">TÜBİTAK Kamu SM resmi zaman damgası sunucu adresi.</small>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="txtKamuSmPort">Port</label>
+              <input type="number" id="txtKamuSmPort" class="form-input" value="80" placeholder="80" required>
+              <small style="color: var(--text-muted); font-size: 11px;">Standart HTTP portu: 80.</small>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="txtKamuSmCustomerNo">Müşteri No / Kullanıcı Adı (Customer No)</label>
+              <input type="text" id="txtKamuSmCustomerNo" class="form-input" placeholder="Örn: 104523" required>
+              <small style="color: var(--text-muted); font-size: 11px;">Kamu SM sözleşmesinde tahsis edilen müşteri kimlik numarası.</small>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="txtKamuSmCustomerPass">Müşteri Parolası (Customer Password)</label>
+              <div style="position: relative;">
+                <input type="password" id="txtKamuSmCustomerPass" class="form-input" placeholder="••••••••" required>
+                <button type="button" id="btnToggleKamuSmPass" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; font-size: 14px;" title="Göster/Gizle">👁️</button>
+              </div>
+              <small style="color: var(--text-muted); font-size: 11px;">TSS erişim parolası (maskeli ve güvenli saklanır).</small>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="selKamuSmHashAlgo">Özet Algoritması (Hashing Algorithm)</label>
+              <select id="selKamuSmHashAlgo" class="form-select">
+                <option value="sha-256" selected>SHA-256 (Standart / Önerilen)</option>
+                <option value="sha-512">SHA-512</option>
+              </select>
+              <small style="color: var(--text-muted); font-size: 11px;">Kamu SM'ye iletilecek MessageImprint algoritması.</small>
+            </div>
+            <div class="form-group">
+              <label class="form-label">TÜBİTAK Kütüphane Durumu</label>
+              <div style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 9px 12px; font-size: 12.5px; color: var(--text-secondary); display: flex; align-items: center; gap: 8px; min-height: 38px;">
+                <span>📦</span>
+                <span>TÜBİTAK UEKAE ESYA kütüphaneleri platform ile <strong>yerleşik (bundle)</strong> olarak sunulmaktadır.</span>
+              </div>
+              <small style="color: var(--text-muted); font-size: 11px;">Harici jar dosyası belirtmenize gerek yoktur.</small>
+            </div>
+          </div>
+
+          <div id="kamuSmAlertBox" class="login-alert" style="display: none; margin-top: 15px;"></div>
+
+          <div style="display: flex; gap: 12px; margin-top: 20px;">
+            <button type="button" id="btnTestKamuSm" class="btn btn-secondary">
+              ⏱️ Bağlantı & Kontör Testi Yap
+            </button>
+            <button type="submit" id="btnSaveKamuSmSettings" class="btn btn-primary">
+              💾 Kamu SM Ayarlarını Kaydet
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Telemetry & Balance Card -->
+      <div class="card" id="kamuSmInfoCard" style="margin-top: 24px;">
+        <div class="card-title">Kamu SM Durum ve Kontör Telemetrisi</div>
+        <div class="grid-3" style="margin-top: 10px;">
+          <div style="background: var(--bg-subtle); padding: 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;">Kalan Damga Kontörü</div>
+            <div id="kamuSmTelemetryCredit" style="font-size: 20px; font-weight: 700; margin-top: 4px; color: #10b981;">-</div>
+          </div>
+          <div style="background: var(--bg-subtle); padding: 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;">Son Kontör Sorgusu</div>
+            <div id="kamuSmTelemetryLastCheck" style="font-size: 13px; font-weight: 600; margin-top: 8px;">-</div>
+          </div>
+          <div style="background: var(--bg-subtle); padding: 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700;">Mühürleme Modu</div>
+            <div style="font-size: 14px; font-weight: 700; margin-top: 4px; color: var(--primary);">Saatlik Epoch Zincirleme</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 7: SYSLOG INTEGRATION SETTINGS
+         ----------------------------------------------------------------------- -->
+    <section id="syslogSettingsView" class="view-section">
+      <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <div>
+          <h2 class="page-title">Syslog SIEM Entegrasyonu</h2>
+          <p class="page-subtitle">Kimlik doğrulama, oturum açma, parola değişimi ve güvenlik olaylarını merkezi SIEM sunucularına iletin.</p>
+        </div>
+        <button type="button" id="btnOpenAddSyslogTargetModal" class="btn btn-primary">
+          ➕ Yeni Syslog Hedefi Ekle
+        </button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Syslog Genel Durumu</div>
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 700; font-size: 14px;">Syslog İletimini Etkinleştir</div>
+              <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 4px;">
+                Aktif edildiğinde, başarılı/hatalı girişler ve kilitlenmeler aşağıdaki tüm aktif hedeflere RFC 5424 formatında gönderilir.
+              </div>
+            </div>
+            <div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="chkSyslogEnabled">
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 12px; margin-bottom: 20px;">
+          <button type="button" id="btnTestAllSyslog" class="btn btn-secondary">
+            ⚡ Tüm Hedeflere Test Gönder
+          </button>
+          <button type="button" id="btnSaveSyslogConfig" class="btn btn-primary">
+            💾 Syslog Yapılandırmasını Kaydet
+          </button>
+        </div>
+      </div>
+
+      <!-- Syslog Targets Table -->
+      <div class="card">
+        <div class="card-title">Yapılandırılmış Syslog Hedefleri</div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Hedef Adı</th>
+                <th>Sunucu (Host)</th>
+                <th>Port</th>
+                <th>Protokol</th>
+                <th>Facility</th>
+                <th>Durum</th>
+                <th>İşlemler</th>
+              </tr>
+            </thead>
+            <tbody id="syslogTargetsTableBody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 8: AUDIT LOG VIEW
+         ----------------------------------------------------------------------- -->
+    <section id="auditView" class="view-section">
+      <div class="page-header" style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <div>
+          <h2 class="page-title">Sistem Denetim İzi (Audit Log)</h2>
+          <p class="page-subtitle">Tüm doğrulama işlemleri, iptal kayıtları ve yetkili değişikliklerin tahrifata kapalı günlüğü.</p>
+        </div>
+        <button type="button" class="btn btn-secondary" onclick="loadAuditLogs()">
+          🔄 Günlüğü Yenile
+        </button>
+      </div>
+
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Zaman (UTC)</th>
+                <th>Olay Türü</th>
+                <th>Kullanıcı</th>
+                <th>Kaynak / Bölüm</th>
+                <th>Sonuç Kararı</th>
+                <th>İndirilen Kanıtlar</th>
+              </tr>
+            </thead>
+            <tbody id="auditTableBody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 8: NTP & TIME SYNCHRONIZATION SETTINGS
+         ----------------------------------------------------------------------- -->
+    <section id="ntpSettingsView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">NTP & Zaman Senkronizasyonu</h2>
+        <p class="page-subtitle">WORM mühürleme ve Kafka LogAppendTime pencerelerinin inkar edilemez kanıt niteliği için sunucu saati doğruluğu ve zaman dilimi ayarları.</p>
+      </div>
+
+      <!-- Real-time Clock & Sync Status Banner -->
+      <div class="card" style="margin-bottom: 20px;">
+        <div class="card-title">Canlı Sistem Saati & Senkronizasyon Durumu</div>
+        <div class="grid-3" style="margin-top: 12px;">
+          <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px; text-align: center;">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; letter-spacing: 0.5px;">Sunucu UTC Saati</div>
+            <div id="ntpUtcClockDisplay" style="font-family: monospace; font-size: 17px; font-weight: 700; color: var(--accent-primary); margin-top: 6px;">--:--:-- UTC</div>
+          </div>
+
+          <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px; text-align: center;">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; letter-spacing: 0.5px;">Sistem Yerel Saati (<span id="ntpTzLabelDisplay">UTC+03:00</span>)</div>
+            <div id="ntpLocalClockDisplay" style="font-family: monospace; font-size: 17px; font-weight: 700; color: var(--text-primary); margin-top: 6px;">--:--:--</div>
+          </div>
+
+          <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px; text-align: center;">
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; letter-spacing: 0.5px;">Son Senkronizasyon Durumu</div>
+            <div id="ntpStatusBadgeDisplay" style="margin-top: 6px;">
+              <span class="badge badge-info" style="font-size: 12.5px; padding: 4px 10px;">Henüz Sınanmadı</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- NTP Configuration Form -->
+      <div class="card">
+        <div class="card-title">NTP Sunucu ve Zaman Dilimi Yapılandırması</div>
+
+        <!-- Toggle Switch Card -->
+        <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 18px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 700; font-size: 14px;">NTP Senkronizasyon Kontrolünü Etkinleştir</div>
+              <div style="font-size: 12.5px; color: var(--text-secondary); margin-top: 4px;">
+                Aktif edildiğinde, mühürleme işlemleri öncesinde sunucu saat sapması kontrol edilir ve denetim loglarına kaydedilir.
+              </div>
+            </div>
+            <div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="chkNtpEnabled" checked>
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <form id="ntpSettingsForm">
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="ntpPresetSelect">Popüler NTP Sunucuları</label>
+              <select id="ntpPresetSelect" class="form-select">
+                <option value="pool.ntp.org" selected>Global NTP Pool (pool.ntp.org)</option>
+                <option value="tr.pool.ntp.org">Türkiye NTP Havuzu (tr.pool.ntp.org)</option>
+                <option value="time.cloudflare.com">Cloudflare Anycast (time.cloudflare.com)</option>
+                <option value="time.google.com">Google Public NTP (time.google.com)</option>
+                <option value="time.windows.com">Microsoft Windows Time (time.windows.com)</option>
+                <option value="time.apple.com">Apple NTP (time.apple.com)</option>
+                <option value="time.nist.gov">NIST Atomic Clock (time.nist.gov)</option>
+                <option value="custom">Özel NTP Sunucusu (Manuel Giriş)</option>
+              </select>
+              <small style="color: var(--text-muted); font-size: 11px;">Önceden tanımlı güvenilir bir NTP havuzu seçin veya özel sunucu tanımlayın.</small>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="ntpTimezoneSelect">Sistem Zaman Dilimi (Timezone)</label>
+              <select id="ntpTimezoneSelect" class="form-select">
+                <option value="Europe/Istanbul" selected>Europe/Istanbul (UTC+03:00 - Türkiye)</option>
+                <option value="UTC">UTC (UTC+00:00 - Evrensel Zaman)</option>
+                <option value="Europe/London">Europe/London (UTC+00:00 / BST)</option>
+                <option value="Europe/Berlin">Europe/Berlin (UTC+01:00 / CEST)</option>
+                <option value="Europe/Paris">Europe/Paris (UTC+01:00 / CEST)</option>
+                <option value="America/New_York">America/New_York (UTC-05:00 / EDT)</option>
+                <option value="America/Chicago">America/Chicago (UTC-06:00 / CDT)</option>
+                <option value="America/Los_Angeles">America/Los_Angeles (UTC-08:00 / PDT)</option>
+                <option value="Asia/Dubai">Asia/Dubai (UTC+04:00 - GST)</option>
+                <option value="Asia/Tokyo">Asia/Tokyo (UTC+09:00 - JST)</option>
+                <option value="Asia/Singapore">Asia/Singapore (UTC+08:00 - SGT)</option>
+                <option value="Australia/Sydney">Australia/Sydney (UTC+10:00 / AEST)</option>
+              </select>
+              <small style="color: var(--text-muted); font-size: 11px;">Tarih formatları ve rapor çıktıları bu zaman dilimine göre yerelleştirilir.</small>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="ntpHostInput">NTP Sunucu Host Adı / IP</label>
+              <input type="text" id="ntpHostInput" class="form-input" value="pool.ntp.org" required placeholder="Örn: pool.ntp.org veya 192.168.1.10">
+              <small style="color: var(--text-muted); font-size: 11px;">Özel kurumsal NTP sunucusu veya FQDN adresi.</small>
+            </div>
+
+            <div class="grid-2" style="gap: 12px;">
+              <div class="form-group">
+                <label class="form-label" for="ntpPortInput">UDP Portu</label>
+                <input type="number" id="ntpPortInput" class="form-input" value="123" min="1" max="65535" required>
+                <small style="color: var(--text-muted); font-size: 11px;">Standart RFC 5905 portu 123'tür.</small>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="ntpDriftThresholdSelect">Azami İzin Verilen Sapma</label>
+                <select id="ntpDriftThresholdSelect" class="form-select">
+                  <option value="250">±250 ms (Çok Sıkı)</option>
+                  <option value="500">±500 ms (Sıkı)</option>
+                  <option value="1000" selected>±1000 ms (Standart - 1 Saniye)</option>
+                  <option value="2000">±2000 ms (Esnek - 2 Saniye)</option>
+                  <option value="5000">±5000 ms (Geniş - 5 Saniye)</option>
+                </select>
+                <small style="color: var(--text-muted); font-size: 11px;">Bu eşik aşılırsa bütünlük uyarı alarmı üretilir.</small>
+              </div>
+            </div>
+          </div>
+
+          <!-- Buttons -->
+          <div style="display: flex; gap: 12px; margin-top: 10px;">
+            <button type="button" id="btnTestNtp" class="btn btn-secondary">
+              🔌 NTP Sunucusunu Sına (Test Sync)
+            </button>
+            <button type="submit" id="btnSaveNtpSettings" class="btn btn-primary">
+              💾 NTP Ayarlarını Kaydet
+            </button>
+          </div>
+        </form>
+
+        <!-- Test Query Result Output Card -->
+        <div id="ntpTestResultCard" style="display: none; margin-top: 20px; border-radius: var(--radius-sm); padding: 16px; border: 1px solid var(--border-color); background-color: var(--bg-subtle);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <div style="font-weight: 700; font-size: 14px;">📡 NTP Senkronizasyon Test Sonucu</div>
+            <span id="ntpTestResultStatusBadge" class="badge badge-success">OK</span>
+          </div>
+          <div class="grid-2" style="font-size: 13px; line-height: 1.8;">
+            <div>
+              <div><strong>Hedef Sunucu:</strong> <span id="ntpResHost">--</span></div>
+              <div><strong>Ölçülen Saat Sapması (Offset):</strong> <span id="ntpResOffset" style="font-weight: 700;">--</span></div>
+              <div><strong>Gidiş-Dönüş Gecikmesi (RTT Delay):</strong> <span id="ntpResDelay">--</span></div>
+              <div><strong>Stratum Seviyesi:</strong> <span id="ntpResStratum">--</span></div>
+            </div>
+            <div>
+              <div><strong>NTP Referans ID (Ref ID):</strong> <span id="ntpResRefId" style="font-family: monospace;">--</span></div>
+              <div><strong>Sunucu İletim Zamanı (UTC):</strong> <span id="ntpResServerTime" style="font-family: monospace;">--</span></div>
+              <div><strong>Yerel İstemci Zamanı (UTC):</strong> <span id="ntpResClientTime" style="font-family: monospace;">--</span></div>
+              <div><strong>Sapma Tolerans Durumu:</strong> <span id="ntpResDriftStatus">--</span></div>
+            </div>
+          </div>
+          <div id="ntpTestResultErrorMsg" style="display: none; margin-top: 10px; color: var(--danger-text); background-color: var(--danger-bg); border: 1px solid var(--danger-border); padding: 10px; border-radius: var(--radius-sm); font-size: 12.5px;"></div>
+        </div>
+      </div>
+
+      <!-- Legal & Cryptographic Compliance Info Card -->
+      <div class="card" style="margin-top: 20px; border-left: 4px solid var(--accent-primary);">
+        <div style="display: flex; gap: 14px; align-items: flex-start;">
+          <span style="font-size: 24px;">⚖️</span>
+          <div>
+            <div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">Kriptografik Zaman Damgası Güvencesi & Kanıt Geçerliliği</div>
+            <p style="font-size: 13px; line-height: 1.6; color: var(--text-secondary); margin: 0;">
+              SignaP WORM mühürleri ve Merkle kök pencereleri, uluslararası standartlar (ISO 27001 Madde A.12.4.4 - Saat Senkronizasyonu, RFC 3161 ve 5651 Sayılı Kanun) gereğince atomik saat kaynaklarına (Stratum 1/2) bağlı çalışmalıdır.
+              Sunucu saatindeki sapmalar, Kafka <code>LogAppendTime</code> pencereleriyle kayıtların sıralamasında tutarsızlığa ve denetim mahkemelerinde delil inkarına yol açabileceğinden düzenli olarak doğrulanmalıdır.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- -----------------------------------------------------------------------
+         VIEW 9: SYSTEM INFORMATION (SİSTEM BİLGİSİ)
+         ----------------------------------------------------------------------- -->
+    <section id="generalSettingsView" class="view-section">
+      <div class="page-header">
+        <h2 class="page-title">Sistem Bilgisi</h2>
+        <p class="page-subtitle">Platform sürüm bilgileri, motor mimarisi ve kriptografik altyapı detayları.</p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Platform Mimarisi</div>
+          <div style="font-size: 13.5px; line-height: 1.8;">
+            <div><strong>Platform Adı:</strong> SignaP Enterprise Log Integrity</div>
+            <div><strong>Sürüm:</strong> v1.0.0 (Zero External Dependency)</div>
+            <div><strong>Elasticsearch Uyumluluğu:</strong> 9.5.x PIT & ILM Snapshot Recovery</div>
+            <div><strong>Kafka Tüketici:</strong> LogAppendTime Bazlı Zaman Pencereleri</div>
+            <div><strong>Mühürleme Pencereleri:</strong> 5 Dakikalık Gruplar & 1 Saatlik Epoch'lar</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Kriptografik Çeviklik & Standartlar</div>
+          <div style="font-size: 13.5px; line-height: 1.8;">
+            <div><strong>Kanonikleştirme:</strong> RFC 8785 JSON Canonicalization Scheme (JCS)</div>
+            <div><strong>Merkle Ağacı:</strong> RFC 6962 Standardı (0x00 yaprak, 0x01 düğüm)</div>
+            <div><strong>Hash Algoritması:</strong> SHA-256 (Kriptografik Çevik / OpenSSL CLI)</div>
+            <div><strong>Dijital İmza:</strong> Ed25519 / RSA PSS Destekli</div>
+            <div><strong>Kanıt Çıktıları:</strong> Pure Python PDF 1.4 & İmzalı Doğrulama Paketi</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- =========================================================================
+       MODALS
+       ========================================================================= -->
+
+  <!-- Modal: High Volume Warning -->
+  <div id="modalVolumeWarning" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">⚠️ Yüksek Hacim Uyarısı</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalVolumeWarning')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 13.5px; line-height: 1.6;">
+          Seçtiğiniz tarih aralığı <strong>10.000'den fazla grup</strong> veya <strong>30 günden uzun</strong> bir süreyi kapsamaktadır.
+        </p>
+        <div style="margin-top: 14px; background-color: var(--warning-bg); color: var(--warning-text); border: 1px solid var(--warning-border); padding: 12px; border-radius: var(--radius-sm); font-size: 12.5px;">
+          Doğrulama işlemi arka planda yürütülecek ve Elasticsearch Frozen Tier veya S3 WORM gecikmelerine tabi olabilecektir. Devam etmek istiyor musunuz?
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalVolumeWarning')">İptal</button>
+        <button type="button" id="btnConfirmHighVolume" class="btn btn-primary">Evet, Doğrulamayı Başlat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Change Password -->
+  <div id="modalChangePassword" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">🔑 Parola Değiştir</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalChangePassword')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="changePwAlert" class="login-alert danger" style="display: none;"></div>
+        <form id="changePasswordForm">
+          <div class="form-group">
+            <label class="form-label" for="oldPassword">Mevcut Parola</label>
+            <input type="password" id="oldPassword" class="form-input" required autocomplete="current-password">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="newPassword">Yeni Parola</label>
+            <input type="password" id="newPassword" class="form-input" required minlength="4" autocomplete="new-password">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="confirmPassword">Yeni Parola (Tekrar)</label>
+            <input type="password" id="confirmPassword" class="form-input" required minlength="4" autocomplete="new-password">
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalChangePassword')">İptal</button>
+        <button type="button" id="btnSubmitChangePw" class="btn btn-primary">Parolayı Güncelle</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add New User -->
+  <div id="modalAddUser" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">👥 Yeni Kullanıcı Ekle</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalAddUser')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="addUserAlert" class="login-alert danger" style="display: none;"></div>
+        <form id="addUserForm">
+          <div class="form-group">
+            <label class="form-label" for="newUsername">Kullanıcı Adı</label>
+            <input type="text" id="newUsername" class="form-input" required placeholder="kullanici_adi">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="newUserAuthProvider">Doğrulama Kanalı (Authentication Provider)</label>
+            <select id="newUserAuthProvider" class="form-select">
+              <option value="local" selected>🔑 Yerel Veritabanı (Local Authentication)</option>
+              <option value="ldaps">🔒 LDAPS (Güvenli Active Directory - Port 636)</option>
+              <option value="ldap">📁 LDAP (Dizin Hizmeti - Port 389)</option>
+              <option value="saml">🏢 SAML 2.0 (Kurumsal SSO)</option>
+              <option value="oidc">🌐 OpenID Connect (OIDC / OAuth2)</option>
+            </select>
+            <small style="color: var(--text-muted); font-size: 11px;">Kullanıcının hangi kanaldan doğrulanacağını belirleyin.</small>
+          </div>
+          <div class="form-group" id="groupAddUserPassword">
+            <label class="form-label" for="newUserPassword" id="labelAddUserPassword">Geçici Parola</label>
+            <input type="password" id="newUserPassword" class="form-input" required minlength="4" placeholder="Geçici parola belirleyin">
+            <small id="addUserPasswordHelp" style="color: var(--text-muted); font-size: 11px;">Yerel hesaplar için en az 4 karakter parola zorunludur.</small>
+          </div>
+          <div id="addUserExternalNotice" class="alarm-box info" style="display: none; animation: none; padding: 10px 14px; margin-bottom: 14px;">
+            <div style="font-size: 12.5px; line-height: 1.4;">
+              ℹ️ <strong>Harici Kimlik Doğrulama:</strong> Seçilen sağlayıcı için şifre platformda tutulmaz. Kullanıcı oturum açarken parolası doğrudan ilgili kurumsal dizin/IdP servisine sorulur.
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="newUserRole">Rol</label>
+            <select id="newUserRole" class="form-select">
+              <option value="admin">Yönetici (admin)</option>
+              <option value="auditor">Denetçi (auditor)</option>
+              <option value="analyst" selected>Analist (analyst)</option>
+              <option value="restricted">Kısıtlı Kullanıcı (restricted - içerik sansürlü)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="newElasticUser">Elastic Kullanıcı Eşleme (İsteğe Bağlı)</label>
+            <input type="text" id="newElasticUser" class="form-input" placeholder="Örn: elastic_analyst_01">
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddUser')">İptal</button>
+        <button type="button" id="btnSubmitAddUser" class="btn btn-primary">Kullanıcıyı Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Edit User -->
+  <div id="modalEditUser" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">✏️ Kullanıcıyı Düzenle</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalEditUser')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="editUserAlert" class="login-alert danger" style="display: none;"></div>
+        <form id="editUserForm">
+          <div class="form-group">
+            <label class="form-label" for="editUsername">Kullanıcı Adı</label>
+            <input type="text" id="editUsername" class="form-input" readonly style="background-color: var(--bg-subtle);">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="editUserAuthProvider">Doğrulama Kanalı (Authentication Provider)</label>
+            <select id="editUserAuthProvider" class="form-select">
+              <option value="local">🔑 Yerel Veritabanı (Local Authentication)</option>
+              <option value="ldaps">🔒 LDAPS (Güvenli Active Directory - Port 636)</option>
+              <option value="ldap">📁 LDAP (Dizin Hizmeti - Port 389)</option>
+              <option value="saml">🏢 SAML 2.0 (Kurumsal SSO)</option>
+              <option value="oidc">🌐 OpenID Connect (OIDC / OAuth2)</option>
+            </select>
+            <small style="color: var(--text-muted); font-size: 11px;">Kullanıcının doğrulandığı kimlik kanalı.</small>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="editUserRole">Rol</label>
+            <select id="editUserRole" class="form-select">
+              <option value="admin">Yönetici (admin)</option>
+              <option value="auditor">Denetçi (auditor)</option>
+              <option value="analyst">Analist (analyst)</option>
+              <option value="restricted">Kısıtlı Kullanıcı (restricted - içerik sansürlü)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="editElasticUser">Elastic Kullanıcı Eşleme</label>
+            <input type="text" id="editElasticUser" class="form-input" placeholder="Örn: elastic_analyst_01">
+          </div>
+          <div class="form-group" id="groupEditUserPassword">
+            <label class="form-label" for="editNewPassword" id="labelEditUserPassword">Yeni Parola</label>
+            <input type="password" id="editNewPassword" class="form-input" placeholder="Yeni parola belirle (değiştirmek istemiyorsanız boş bırakın)">
+            <small id="editUserPasswordHelp" style="color: var(--text-muted); font-size: 11px;">Parolayı değiştirmek istemiyorsanız boş bırakın.</small>
+          </div>
+          <div id="editUserExternalNotice" class="alarm-box info" style="display: none; animation: none; padding: 10px 14px; margin-bottom: 14px;">
+            <div style="font-size: 12.5px; line-height: 1.4;">
+              ℹ️ <strong>Harici Kimlik Doğrulama:</strong> Bu kullanıcının parolası harici sağlayıcı (LDAP/LDAPS/SAML/OIDC) tarafından yönetilmektedir. Şifre değişikliği merkezi IdP/Dizin servisi üzerinden gerçekleştirilmelidir.
+            </div>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditUser')">İptal</button>
+        <button type="button" id="btnSubmitEditUser" class="btn btn-primary">Değişiklikleri Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Delete User Confirmation -->
+  <div id="modalDeleteUser" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">🗑️ Kullanıcıyı Sil</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalDeleteUser')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 14px; line-height: 1.6;">
+          <strong id="deleteTargetUsername" style="color: var(--danger-text);"></strong> kullanıcısını sistemden kalıcı olarak silmek istediğinizden emin misiniz?
+        </p>
+        <div style="margin-top: 12px; background-color: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); padding: 10px; border-radius: var(--radius-sm); font-size: 12px;">
+          Bu işlem geri alınamaz. Kullanıcının mevcut tüm aktif oturumları sonlandırılacaktır.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalDeleteUser')">Vazgeç</button>
+        <button type="button" id="btnConfirmDeleteUser" class="btn btn-danger">Kullanıcıyı Sil</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Syslog Target -->
+  <div id="modalAddSyslogTarget" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">📡 Yeni Syslog Hedefi Ekle</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalAddSyslogTarget')">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="addSyslogTargetForm">
+          <div class="form-group">
+            <label class="form-label" for="targetName">Hedef Tanımı / Adı</label>
+            <input type="text" id="targetName" class="form-input" placeholder="Örn: QRadar SIEM, Splunk Cloud" required>
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="targetHost">Sunucu IP / Host</label>
+              <input type="text" id="targetHost" class="form-input" placeholder="192.168.1.100" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="targetPort">Port</label>
+              <input type="number" id="targetPort" class="form-input" value="514" min="1" max="65535" required>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label class="form-label" for="targetProtocol">Protokol</label>
+              <select id="targetProtocol" class="form-select">
+                <option value="UDP" selected>UDP</option>
+                <option value="TCP">TCP</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="targetFacility">Facility</label>
+              <select id="targetFacility" class="form-select">
+                <option value="AUTH" selected>AUTH (Güvenlik / Yetki)</option>
+                <option value="AUTHPRIV">AUTHPRIV (Özel Yetki)</option>
+                <option value="LOCAL0">LOCAL0</option>
+                <option value="LOCAL1">LOCAL1</option>
+                <option value="LOCAL2">LOCAL2</option>
+                <option value="LOCAL3">LOCAL3</option>
+                <option value="LOCAL4">LOCAL4</option>
+                <option value="LOCAL5">LOCAL5</option>
+                <option value="LOCAL6">LOCAL6</option>
+                <option value="LOCAL7">LOCAL7</option>
+              </select>
+            </div>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddSyslogTarget')">İptal</button>
+        <button type="button" id="btnSubmitAddSyslogTarget" class="btn btn-primary">Hedefi Ekle</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Ingestion Integration -->
+  <div id="modalAddIntegration" class="modal-overlay">
+    <div class="modal-card" style="max-width: 620px;">
+      <div class="modal-header">
+        <div class="modal-title">➕ Yeni Veri Entegrasyonu Ekle</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalAddIntegration')">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="addIntegrationForm">
+          <div class="form-group">
+            <label class="form-label" for="addIngestType">Entegrasyon Türü</label>
+            <select id="addIngestType" class="form-select">
+              <option value="kafka" selected>⚡ Apache Kafka (Broker Dinleyicisi / Tüketici)</option>
+              <option value="logstash">📥 Logstash (HTTP / Syslog / TCP Dinleyicisi)</option>
+            </select>
+            <small style="color: var(--text-muted); font-size: 11px;">Kafka için SignaP broker listener'a bağlanır; Logstash için SignaP belirtilen portta dinleyici açar.</small>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="addIngestName">Entegrasyon Adı / Tanımı</label>
+            <input type="text" id="addIngestName" class="form-input" placeholder="Örn: DMZ Kafka Cluster, Prod Logstash Pipeline" required>
+          </div>
+
+          <!-- Kafka Parameters -->
+          <div id="addKafkaFields">
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addKafkaHost">Broker Host / IP</label>
+                <input type="text" id="addKafkaHost" class="form-input" value="127.0.0.1" placeholder="127.0.0.1 veya kafka.corp.local">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addKafkaPort">Broker Port</label>
+                <input type="number" id="addKafkaPort" class="form-input" value="9093" min="1" max="65535">
+                <small style="color: var(--text-muted); font-size: 11px;">Genelde SSL/SASL için 9093 kullanılır.</small>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addKafkaTopic">Topic Adı</label>
+                <input type="text" id="addKafkaTopic" class="form-input" value="audit-events">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addKafkaGroupId">Consumer Group ID</label>
+                <input type="text" id="addKafkaGroupId" class="form-input" value="signap-integrity-sealer">
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addKafkaSecurity">Güvenlik Protokolü</label>
+                <select id="addKafkaSecurity" class="form-select">
+                  <option value="SSL" selected>SSL (mTLS / Şifreli)</option>
+                  <option value="SASL_SSL">SASL_SSL</option>
+                  <option value="SASL_PLAINTEXT">SASL_PLAINTEXT</option>
+                  <option value="PLAINTEXT">PLAINTEXT (Açık Metin)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addKafkaTimestampType">Zaman Damgası Türü</label>
+                <select id="addKafkaTimestampType" class="form-select">
+                  <option value="LogAppendTime" selected>LogAppendTime (Broker Kabul Zamanı - Önerilen)</option>
+                  <option value="CreateTime">CreateTime (İstemci Üretim Zamanı)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Logstash Parameters -->
+          <div id="addLogstashFields" style="display: none;">
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addLogstashHost">Dinleme IP (Host)</label>
+                <input type="text" id="addLogstashHost" class="form-input" value="0.0.0.0">
+                <small style="color: var(--text-muted); font-size: 11px;">Tüm arayüzler için 0.0.0.0 bırakın.</small>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addLogstashPort">Dinleme Portu</label>
+                <input type="number" id="addLogstashPort" class="form-input" value="5044" min="1" max="65535">
+                <small style="color: var(--text-muted); font-size: 11px;">Logstash HTTP/TCP çıkışının hedefleyeceği port.</small>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addLogstashProtocol">Protokol</label>
+                <select id="addLogstashProtocol" class="form-select">
+                  <option value="HTTP_JSON" selected>HTTP / JSON (Logstash http output)</option>
+                  <option value="TCP_RAW">TCP (Raw Syslog / JSON Lines)</option>
+                  <option value="UDP_SYSLOG">UDP (RFC 5424 Syslog)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addLogstashEndpoint">Endpoint / Yol</label>
+                <input type="text" id="addLogstashEndpoint" class="form-input" value="/api/ingest/logstash">
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top: 14px; padding: 12px; background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: space-between;">
+            <div>
+              <div style="font-weight: 600; font-size: 13px;">Entegrasyonu Etkinleştir</div>
+              <div style="font-size: 11.5px; color: var(--text-secondary);">Oluşturulduğunda dinleyici/bağlantı anında başlatılır.</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="addIngestEnabled" checked>
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddIntegration')">İptal</button>
+        <button type="button" id="btnSubmitAddIntegration" class="btn btn-primary">Entegrasyonu Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Ingestion Integration -->
+  <div id="modalEditIntegration" class="modal-overlay">
+    <div class="modal-card" style="max-width: 620px;">
+      <div class="modal-header">
+        <div class="modal-title">✏️ Veri Entegrasyonunu Düzenle</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalEditIntegration')">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="editIntegrationForm">
+          <input type="hidden" id="editIngestId">
+          <input type="hidden" id="editIngestType">
+
+          <div style="margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between;">
+            <div style="font-size: 13px; color: var(--text-secondary);">Entegrasyon Türü:</div>
+            <div id="editIngestTypeBadge"></div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="editIngestName">Entegrasyon Adı / Tanımı</label>
+            <input type="text" id="editIngestName" class="form-input" required>
+          </div>
+
+          <!-- Kafka Edit Fields -->
+          <div id="editKafkaFields">
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editKafkaHost">Broker Host / IP</label>
+                <input type="text" id="editKafkaHost" class="form-input">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editKafkaPort">Broker Port</label>
+                <input type="number" id="editKafkaPort" class="form-input" min="1" max="65535">
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editKafkaTopic">Topic Adı</label>
+                <input type="text" id="editKafkaTopic" class="form-input">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editKafkaGroupId">Consumer Group ID</label>
+                <input type="text" id="editKafkaGroupId" class="form-input">
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editKafkaSecurity">Güvenlik Protokolü</label>
+                <select id="editKafkaSecurity" class="form-select">
+                  <option value="SSL">SSL (mTLS / Şifreli)</option>
+                  <option value="SASL_SSL">SASL_SSL</option>
+                  <option value="SASL_PLAINTEXT">SASL_PLAINTEXT</option>
+                  <option value="PLAINTEXT">PLAINTEXT (Açık Metin)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editKafkaTimestampType">Zaman Damgası Türü</label>
+                <select id="editKafkaTimestampType" class="form-select">
+                  <option value="LogAppendTime">LogAppendTime</option>
+                  <option value="CreateTime">CreateTime</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Logstash Edit Fields -->
+          <div id="editLogstashFields" style="display: none;">
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editLogstashHost">Dinleme IP (Host)</label>
+                <input type="text" id="editLogstashHost" class="form-input">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editLogstashPort">Dinleme Portu</label>
+                <input type="number" id="editLogstashPort" class="form-input" min="1" max="65535">
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editLogstashProtocol">Protokol</label>
+                <select id="editLogstashProtocol" class="form-select">
+                  <option value="HTTP_JSON">HTTP / JSON</option>
+                  <option value="TCP_RAW">TCP</option>
+                  <option value="UDP_SYSLOG">UDP</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editLogstashEndpoint">Endpoint / Yol</label>
+                <input type="text" id="editLogstashEndpoint" class="form-input">
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top: 14px; padding: 12px; background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: space-between;">
+            <div>
+              <div style="font-weight: 600; font-size: 13px;">Entegrasyon Durumu</div>
+              <div style="font-size: 11.5px; color: var(--text-secondary);">Aktif veya pasif yapabilirsiniz.</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="editIngestEnabled">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditIntegration')">İptal</button>
+        <button type="button" id="btnSubmitEditIntegration" class="btn btn-primary">Değişiklikleri Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Delete Ingestion Integration Confirmation -->
+  <div id="modalDeleteIntegration" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">🗑️ Entegrasyonu Sil</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalDeleteIntegration')">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="deleteTargetIntegrationId">
+        <p style="font-size: 14px; line-height: 1.6;">
+          <strong id="deleteTargetIntegrationName" style="color: var(--danger-text);"></strong> adlı veri entegrasyonunu kalıcı olarak silmek istediğinizden emin misiniz?
+        </p>
+        <div style="margin-top: 12px; background-color: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); padding: 10px; border-radius: var(--radius-sm); font-size: 12px;">
+          Bu işlem geri alınamaz. İlgili dinleyici portu veya broker tüketici bağlantısı derhal kapatılacaktır. Daha önce mühürlenmiş bloklar etkilenmez.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalDeleteIntegration')">Vazgeç</button>
+        <button type="button" id="btnConfirmDeleteIntegration" class="btn btn-danger">Entegrasyonu Sil</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Auth Provider -->
+  <div id="modalAddAuthProvider" class="modal-overlay">
+    <div class="modal-card" style="max-width: 620px;">
+      <div class="modal-header">
+        <div class="modal-title">➕ Yeni Kimlik Doğrulama Sağlayıcısı Ekle</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalAddAuthProvider')">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="addAuthProviderForm">
+          <div class="form-group">
+            <label class="form-label" for="addProvType">Sağlayıcı Türü (Provider Type)</label>
+            <select id="addProvType" class="form-select">
+              <option value="ldap">LDAP (Active Directory / OpenLDAP - Standart 389)</option>
+              <option value="ldaps">LDAPS Güvenli Dizin (Active Directory SSL/TLS - 636)</option>
+              <option value="saml">SAML 2.0 (Okta / Azure AD / Ping Identity / Shibboleth)</option>
+              <option value="oidc">OpenID Connect / OAuth2 (Microsoft Entra ID / Keycloak / Google)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="addProvName">Sağlayıcı Tanımı / Adı</label>
+            <input type="text" id="addProvName" class="form-input" placeholder="Örn: Kurumsal Active Directory veya Okta SAML SSO" required>
+          </div>
+
+          <!-- Dynamic: LDAP & LDAPS Fields -->
+          <div id="addProvLdapFields">
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addProvHost">Sunucu Host / IP</label>
+                <input type="text" id="addProvHost" class="form-input" placeholder="ldap.kurum.local" value="ldap.kurum.local">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addProvPort">Port</label>
+                <input type="number" id="addProvPort" class="form-input" min="1" max="65535" value="389">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="addProvBaseDn">Arama Kökü (Base DN)</label>
+              <input type="text" id="addProvBaseDn" class="form-input" placeholder="dc=kurum,dc=local" value="dc=kurum,dc=local">
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addProvBindDn">Yönetici Bağlantı DN (Bind DN)</label>
+                <input type="text" id="addProvBindDn" class="form-input" placeholder="cn=readonly,dc=kurum,dc=local">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addProvFilter">Kullanıcı Filtresi (Search Filter)</label>
+                <input type="text" id="addProvFilter" class="form-input" placeholder="(&(objectClass=user)(sAMAccountName={username}))" value="(&(objectClass=user)(sAMAccountName={username}))">
+              </div>
+            </div>
+          </div>
+
+          <!-- Dynamic: SAML Fields -->
+          <div id="addProvSamlFields" style="display: none;">
+            <div class="form-group">
+              <label class="form-label" for="addProvSamlSsoUrl">SAML SSO Giriş URL (Single Sign-On URL)</label>
+              <input type="url" id="addProvSamlSsoUrl" class="form-input" placeholder="https://identity.kurum.local/saml2/sso">
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addProvSamlIdpEntityId">IdP Varlık Tanımlayıcısı (Entity ID)</label>
+                <input type="text" id="addProvSamlIdpEntityId" class="form-input" placeholder="https://identity.kurum.local/saml2/metadata">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addProvSamlSpEntityId">SP Varlık Tanımlayıcısı (SignaP SP ID)</label>
+                <input type="text" id="addProvSamlSpEntityId" class="form-input" placeholder="https://signap.kurum.local/saml/metadata" value="https://signap.kurum.local/saml/metadata">
+              </div>
+            </div>
+          </div>
+
+          <!-- Dynamic: OIDC Fields -->
+          <div id="addProvOidcFields" style="display: none;">
+            <div class="form-group">
+              <label class="form-label" for="addProvOidcIssuerUrl">OIDC Dağıtıcı URL (Issuer URL)</label>
+              <input type="url" id="addProvOidcIssuerUrl" class="form-input" placeholder="https://login.microsoftonline.com/common/v2.0">
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="addProvOidcClientId">İstemci Kimliği (Client ID)</label>
+                <input type="text" id="addProvOidcClientId" class="form-input" placeholder="signap-enterprise-client">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="addProvOidcClientSecret">İstemci Gizli Anahtarı (Client Secret)</label>
+                <input type="password" id="addProvOidcClientSecret" class="form-input" placeholder="••••••••">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="addProvOidcScopes">İzin Kapsamları (Scopes)</label>
+              <input type="text" id="addProvOidcScopes" class="form-input" placeholder="openid profile email" value="openid profile email">
+            </div>
+          </div>
+
+          <div style="margin-top: 14px; padding: 12px; background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: space-between;">
+            <div>
+              <div style="font-weight: 600; font-size: 13px;">Sağlayıcıyı Etkinleştir</div>
+              <div style="font-size: 11.5px; color: var(--text-secondary);">Oluşturulduğunda harici kimlik doğrulaması için aktif edilir.</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="addProvEnabled" checked>
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalAddAuthProvider')">İptal</button>
+        <button type="button" id="btnSubmitAddAuthProvider" class="btn btn-primary">Sağlayıcıyı Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Auth Provider -->
+  <div id="modalEditAuthProvider" class="modal-overlay">
+    <div class="modal-card" style="max-width: 620px;">
+      <div class="modal-header">
+        <div class="modal-title">✏️ Kimlik Doğrulama Sağlayıcısını Düzenle</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalEditAuthProvider')">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="editAuthProviderForm">
+          <input type="hidden" id="editProvId">
+          <input type="hidden" id="editProvType">
+
+          <div style="margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between;">
+            <div style="font-size: 13px; color: var(--text-secondary);">Sağlayıcı Protokol Türü:</div>
+            <div id="editProvTypeBadge"></div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="editProvName">Sağlayıcı Tanımı / Adı</label>
+            <input type="text" id="editProvName" class="form-input" required>
+          </div>
+
+          <!-- Dynamic: LDAP & LDAPS Edit Fields -->
+          <div id="editProvLdapFields">
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editProvHost">Sunucu Host / IP</label>
+                <input type="text" id="editProvHost" class="form-input">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editProvPort">Port</label>
+                <input type="number" id="editProvPort" class="form-input" min="1" max="65535">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="editProvBaseDn">Arama Kökü (Base DN)</label>
+              <input type="text" id="editProvBaseDn" class="form-input">
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editProvBindDn">Yönetici Bağlantı DN (Bind DN)</label>
+                <input type="text" id="editProvBindDn" class="form-input">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editProvFilter">Kullanıcı Filtresi (Search Filter)</label>
+                <input type="text" id="editProvFilter" class="form-input">
+              </div>
+            </div>
+          </div>
+
+          <!-- Dynamic: SAML Edit Fields -->
+          <div id="editProvSamlFields" style="display: none;">
+            <div class="form-group">
+              <label class="form-label" for="editProvSamlSsoUrl">SAML SSO Giriş URL (Single Sign-On URL)</label>
+              <input type="url" id="editProvSamlSsoUrl" class="form-input">
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editProvSamlIdpEntityId">IdP Varlık Tanımlayıcısı (Entity ID)</label>
+                <input type="text" id="editProvSamlIdpEntityId" class="form-input">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editProvSamlSpEntityId">SP Varlık Tanımlayıcısı (SignaP SP ID)</label>
+                <input type="text" id="editProvSamlSpEntityId" class="form-input">
+              </div>
+            </div>
+          </div>
+
+          <!-- Dynamic: OIDC Edit Fields -->
+          <div id="editProvOidcFields" style="display: none;">
+            <div class="form-group">
+              <label class="form-label" for="editProvOidcIssuerUrl">OIDC Dağıtıcı URL (Issuer URL)</label>
+              <input type="url" id="editProvOidcIssuerUrl" class="form-input">
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="editProvOidcClientId">İstemci Kimliği (Client ID)</label>
+                <input type="text" id="editProvOidcClientId" class="form-input">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editProvOidcClientSecret">İstemci Gizli Anahtarı (Client Secret)</label>
+                <input type="password" id="editProvOidcClientSecret" class="form-input">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="editProvOidcScopes">İzin Kapsamları (Scopes)</label>
+              <input type="text" id="editProvOidcScopes" class="form-input">
+            </div>
+          </div>
+
+          <div style="margin-top: 14px; padding: 12px; background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: space-between;">
+            <div>
+              <div style="font-weight: 600; font-size: 13px;">Sağlayıcı Durumu</div>
+              <div style="font-size: 11.5px; color: var(--text-secondary);">Aktif veya pasif yapabilirsiniz.</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="editProvEnabled">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalEditAuthProvider')">İptal</button>
+        <button type="button" id="btnSubmitEditAuthProvider" class="btn btn-primary">Değişiklikleri Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Delete Auth Provider Confirmation -->
+  <div id="modalDeleteAuthProvider" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">🗑️ Sağlayıcıyı Sil</div>
+        <button type="button" class="btn btn-secondary" style="padding: 2px 8px;" onclick="closeModal('modalDeleteAuthProvider')">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="deleteTargetProvId">
+        <p style="font-size: 14px; line-height: 1.6;">
+          <strong id="deleteTargetProvName" style="color: var(--danger-text);"></strong> adlı kimlik doğrulama sağlayıcısını kalıcı olarak silmek istediğinizden emin misiniz?
+        </p>
+        <div style="margin-top: 12px; background-color: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); padding: 10px; border-radius: var(--radius-sm); font-size: 12px;">
+          Bu işlem geri alınamaz. Bu sağlayıcıya atanmış kullanıcılar (yerel şifreleri yoksa) harici doğrulama gerçekleştiremez.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modalDeleteAuthProvider')">Vazgeç</button>
+        <button type="button" id="btnConfirmDeleteAuthProvider" class="btn btn-danger">Sağlayıcıyı Sil</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- App Logic -->
+  <script src="/app.js"></script>
+</body>
+</html>
