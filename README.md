@@ -83,13 +83,13 @@ SignaP, işletim sistemi paketlerini (Python 3, OpenJDK 17, OpenSSL vb.) kuran, 
 
 #### Açık Depo (Public) ile Kurulum:
 ```bash
-curl -sfL https://raw.githubusercontent.com/muduran-lgtm/SignaP/main/install.sh | sudo bash -
+curl -sfL https://raw.githubusercontent.com/korkmaz27/SignaP/main/install.sh | sudo bash -
 ```
 
 #### Özel Depo (Private - GitHub PAT Token ile) Kurulum:
 Eğer depo özel erişimde ise GitHub Personal Access Token (PAT) ortam değişkeni ile kurulum yapabilirsiniz:
 ```bash
-GITHUB_TOKEN="github_pat_..." curl -sfL https://raw.githubusercontent.com/muduran-lgtm/SignaP/main/install.sh | sudo -E bash -
+GITHUB_TOKEN="github_pat_..." curl -sfL https://raw.githubusercontent.com/korkmaz27/SignaP/main/install.sh | sudo -E bash -
 ```
 
 #### Otomatik Kurulum Betiğinin Sağladıkları:
@@ -107,7 +107,7 @@ SignaP, harici hiçbir `pip` paketine ihtiyaç duymaz. Standart Python 3.10+ kur
 
 ```bash
 # 1. Depoyu klonlayın
-git clone https://github.com/muduran-lgtm/SignaP.git
+git clone https://github.com/korkmaz27/SignaP.git
 cd SignaP
 
 # 2. Platformu başlatın
