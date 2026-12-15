@@ -63,13 +63,16 @@ class TestRealClientWindowFetch(unittest.TestCase):
         events = fetch_window_events_robust(client, "s", "s:0", 1, 2, batch_size=1000)
 
         self.assertEqual([e["integrity"]["seq"] for e in events], [1, 2])
-        searches = [b for (m, p, b) in client.requests if p == "_search"]
+        searches = [(p, b) for (m, p, b) in client.requests if p.startswith("_search")]
         self.assertEqual(len(searches), 1)
-        query = searches[0]["query"]
+        path, body = searches[0]
+        query = body["query"]
         self.assertNotIn("source", query)
         self.assertNotIn("min_offset", query)
         self.assertEqual(query["bool"]["filter"][1], {"range": {"integrity.seq": {"gte": 1, "lte": 2}}})
-        self.assertFalse(searches[0]["allow_partial_search_results"])
+        # Must be a URL parameter; Elasticsearch rejects it inside the request body
+        self.assertEqual(path, "_search?allow_partial_search_results=false")
+        self.assertNotIn("allow_partial_search_results", body)
 
     def test_mock_cluster_still_accepts_internal_form(self):
         es = MockElasticsearchCluster()

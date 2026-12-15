@@ -491,13 +491,14 @@ class ElasticsearchClient(IElasticsearchClient):
             "size": size,
             "query": to_es_query_dsl(query),
             "pit": {"id": pit_id, "keep_alive": "5m"},
-            "sort": sort_fields,
-            "allow_partial_search_results": False
+            "sort": sort_fields
         }
         if search_after:
             body["search_after"] = search_after
 
-        return self._http_request("POST", "_search", body)
+        # allow_partial_search_results is a URL parameter; Elasticsearch rejects it in the body
+        # ("Unknown key for a VALUE_BOOLEAN in [allow_partial_search_results]").
+        return self._http_request("POST", "_search?allow_partial_search_results=false", body)
 
     def get_ilm_retention_days(self, data_stream: str) -> Optional[int]:
         # Query ILM policy for the data stream
