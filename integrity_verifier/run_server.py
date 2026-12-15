@@ -156,6 +156,33 @@ def setup_sample_data(store: LocalStore, es: MockElasticsearchCluster, priv_key:
     )
 
 
+def load_or_create_platform_keypair(keys_dir: str, algo: str = "ecdsa-secp256r1-sha256"):
+    """
+    Returns the platform signing keypair (private_pem, public_pem).
+    The pair is generated once and stored under keys_dir; later starts reuse it.
+    """
+    priv_path = os.path.join(keys_dir, "platform_private.pem")
+    pub_path = os.path.join(keys_dir, "platform_public.pem")
+
+    if os.path.exists(priv_path) and os.path.exists(pub_path):
+        with open(priv_path, "r") as f:
+            priv_pem = f.read()
+        with open(pub_path, "r") as f:
+            pub_pem = f.read()
+        if priv_pem.strip() and pub_pem.strip():
+            return priv_pem, pub_pem
+
+    priv_pem, pub_pem = generate_keypair(algo)
+    os.makedirs(keys_dir, mode=0o700, exist_ok=True)
+    os.chmod(keys_dir, 0o700)
+    fd = os.open(priv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(priv_pem)
+    with open(pub_path, "w") as f:
+        f.write(pub_pem)
+    return priv_pem, pub_pem
+
+
 def main():
     base_dir = os.path.abspath(os.path.dirname(__file__))
     data_dir = os.path.join(base_dir, "data")
@@ -171,8 +198,8 @@ def main():
     audit_dir = os.path.join(data_dir, "audit")
     auth_dir = os.path.join(data_dir, "auth")
 
-    # Cryptographic keys
-    priv_key, pub_key = generate_keypair("ecdsa-secp256r1-sha256")
+    # Cryptographic keys (persisted: seals signed before a restart must stay verifiable)
+    priv_key, pub_key = load_or_create_platform_keypair(os.path.join(data_dir, "keys"))
 
     # Storage and Engine
     store = LocalStore(local_store_dir)

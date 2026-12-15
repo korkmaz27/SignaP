@@ -341,6 +341,41 @@ class MockElasticsearchCluster(IElasticsearchClient):
         }
 
 
+_WINDOW_QUERY_KEYS = {"source", "min_offset", "max_offset"}
+
+
+def to_es_query_dsl(query: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Translates the engine's internal window query
+    ({"source": ..., "min_offset": ..., "max_offset": ...}) into Elasticsearch Query DSL.
+
+    The internal form is understood by MockElasticsearchCluster only; sending it to a
+    real cluster fails with "unknown query [source]". Queries that are already DSL
+    (any key outside the internal keys) are returned unchanged.
+    """
+    if not query:
+        return {"match_all": {}}
+    if not set(query.keys()) <= _WINDOW_QUERY_KEYS:
+        return query
+
+    filters: List[Dict[str, Any]] = []
+    source = query.get("source")
+    if source:
+        filters.append({"term": {"integrity.source": source}})
+
+    seq_range: Dict[str, Any] = {}
+    if query.get("min_offset") is not None:
+        seq_range["gte"] = query["min_offset"]
+    if query.get("max_offset") is not None:
+        seq_range["lte"] = query["max_offset"]
+    if seq_range:
+        filters.append({"range": {"integrity.seq": seq_range}})
+
+    if not filters:
+        return {"match_all": {}}
+    return {"bool": {"filter": filters}}
+
+
 class ElasticsearchClient(IElasticsearchClient):
     """
     Production Elasticsearch 9.5 client using standard library urllib.
@@ -454,7 +489,7 @@ class ElasticsearchClient(IElasticsearchClient):
     ) -> Dict[str, Any]:
         body = {
             "size": size,
-            "query": query,
+            "query": to_es_query_dsl(query),
             "pit": {"id": pit_id, "keep_alive": "5m"},
             "sort": sort_fields,
             "allow_partial_search_results": False
