@@ -4,7 +4,12 @@
 # One-Line Automated Installer & Service Configurator
 #
 # Usage:
-#   curl -sfL https://raw.githubusercontent.com/muduran-lgtm/SignaP/main/install.sh | sudo bash -
+#   curl -sfL https://raw.githubusercontent.com/korkmaz27/SignaP/main/install.sh | sudo bash -
+#
+# Optional environment variables:
+#   SIGNAP_REPO    GitHub "owner/repo" to install from   (default: korkmaz27/SignaP)
+#   SIGNAP_BRANCH  Branch to install / update from        (default: main)
+#   GITHUB_TOKEN   Token for private repositories
 # ==============================================================================
 
 set -euo pipefail
@@ -63,9 +68,11 @@ echo -e "${NC}"
 info "SignaP kurulumu başlatılıyor..."
 
 INSTALL_DIR="/opt/signap"
-REPO_URL="https://github.com/muduran-lgtm/SignaP.git"
+REPO_SLUG="${SIGNAP_REPO:-korkmaz27/SignaP}"
+REPO_BRANCH="${SIGNAP_BRANCH:-main}"
+REPO_URL="https://github.com/${REPO_SLUG}.git"
 if [ -n "${GITHUB_TOKEN:-}" ]; then
-    REPO_URL="https://${GITHUB_TOKEN}@github.com/muduran-lgtm/SignaP.git"
+    REPO_URL="https://${GITHUB_TOKEN}@github.com/${REPO_SLUG}.git"
 fi
 SERVICE_NAME="signap"
 APP_PORT=9443
@@ -146,11 +153,22 @@ info "SignaP dosyaları $INSTALL_DIR dizinine kuruluyor..."
 if [ -d "$INSTALL_DIR/.git" ]; then
     info "Mevcut kurulum bulundu. Güncellemeler alınıyor..."
     cd "$INSTALL_DIR"
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
-        git remote set-url origin "$REPO_URL" 2>/dev/null || true
+    # Always point origin at the configured repository (older installs may track another fork)
+    git remote set-url origin "$REPO_URL" 2>/dev/null || true
+
+    # Keep local modifications instead of silently discarding them with reset --hard
+    if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+        BACKUP_PATCH="/root/signap-local-changes-$(date +%Y%m%d-%H%M%S).patch"
+        git diff HEAD > "$BACKUP_PATCH" || true
+        warn "Kurulumdaki yerel değişiklikler yedeklendi: $BACKUP_PATCH"
     fi
-    git fetch origin main || true
-    git reset --hard origin/main || true
+
+    if git fetch --depth 1 origin "$REPO_BRANCH"; then
+        git reset --hard FETCH_HEAD
+        success "Kod güncellendi: ${REPO_SLUG}@${REPO_BRANCH} ($(git rev-parse --short HEAD))"
+    else
+        warn "Depodan güncelleme alınamadı (${REPO_SLUG}@${REPO_BRANCH}); mevcut kod ile devam ediliyor ($(git rev-parse --short HEAD))."
+    fi
 else
     # If directory exists but no .git, backup and re-clone
     if [ -d "$INSTALL_DIR" ]; then
@@ -160,8 +178,8 @@ else
     fi
     mkdir -p "$INSTALL_DIR"
     info "GitHub deposu klonlanıyor..."
-    if ! git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"; then
-        fatal "GitHub deposu klonlanamadı!\nEğer depo özel (Private) ise, kurulum komutunu token ile çalıştırabilirsiniz:\n  GITHUB_TOKEN=your_token curl -s -H \"Authorization: token \$GITHUB_TOKEN\" https://raw.githubusercontent.com/muduran-lgtm/SignaP/main/install.sh | sudo -E bash -\nVeya GitHub repository ayarlarından (Settings > General > Danger Zone) depoyu 'Public' yapabilirsiniz."
+    if ! git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" "$INSTALL_DIR"; then
+        fatal "GitHub deposu klonlanamadı (${REPO_SLUG}@${REPO_BRANCH})!\nEğer depo özel (Private) ise, kurulum komutunu token ile çalıştırabilirsiniz:\n  GITHUB_TOKEN=your_token curl -s -H \"Authorization: token \$GITHUB_TOKEN\" https://raw.githubusercontent.com/${REPO_SLUG}/${REPO_BRANCH}/install.sh | sudo -E bash -\nVeya GitHub repository ayarlarından (Settings > General > Danger Zone) depoyu 'Public' yapabilirsiniz."
     fi
 fi
 
@@ -225,7 +243,7 @@ info "Systemd servis dosyası oluşturuluyor (/etc/systemd/system/${SERVICE_NAME
 cat << EOF > /etc/systemd/system/${SERVICE_NAME}.service
 [Unit]
 Description=SignaP - Enterprise Log Integrity & Verification Platform
-Documentation=https://github.com/muduran-lgtm/SignaP
+Documentation=https://github.com/${REPO_SLUG}
 After=network.target
 
 [Service]
