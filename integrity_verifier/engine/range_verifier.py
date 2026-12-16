@@ -14,6 +14,7 @@ Executes range verification across Elasticsearch 9.5 and Platform Storage:
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, timedelta
 import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Any, Tuple
 
 from integrity_verifier.core.canonical import canonicalize, canonicalize_raw, canonicalize_fields
@@ -28,6 +29,9 @@ from integrity_verifier.engine.es_client import (
 )
 from integrity_verifier.storage.local_store import LocalStore
 from integrity_verifier.storage.worm_store import IWORMStore
+
+# Raw mode only needs these fields back from Elasticsearch (not the whole document).
+RAW_SOURCE_FIELDS = ["event.original", "raw_message", "integrity.seq", "integrity.source", "_offset"]
 
 
 @dataclass
@@ -85,8 +89,15 @@ class RangeVerificationEngine:
         platform_pub_key_pem: str,
         worm_store: Optional[IWORMStore] = None,
         window_duration_seconds: float = 300.0,
-        kamusm_manager: Optional[Any] = None
+        kamusm_manager: Optional[Any] = None,
+        fetch_parallelism: int = 8,
+        fetch_batch_size: int = 5000
     ):
+        # Groups are fetched from Elasticsearch concurrently (bounded: at most
+        # fetch_parallelism groups in memory at once), then verified in order.
+        self.fetch_parallelism = max(1, fetch_parallelism)
+        self.fetch_batch_size = fetch_batch_size
+        self._pool = ThreadPoolExecutor(max_workers=self.fetch_parallelism, thread_name_prefix="verify-fetch")
         self.local_store = local_store
         self.es_client = es_client
         self.platform_pub_key_pem = platform_pub_key_pem
@@ -163,6 +174,7 @@ class RangeVerificationEngine:
         has_critical_worm_alarm = False
         all_errors: List[str] = []
 
+        group_index = None
         all_stored_windows = self.local_store.list_windows(source, partition)
         stored_windows_by_start = {w.start_time: w for w in all_stored_windows}
 
@@ -270,21 +282,36 @@ class RangeVerificationEngine:
                 ))
                 continue
 
-            # Verify groups in window
+            # Verify groups in window (group files located by name, only this window's are read)
             group_details = []
-            partition_groups = self.local_store.list_groups(source, partition)
-            matching_groups = [
-                g for g in partition_groups
-                if w_rec.first_offset is not None and w_rec.last_offset is not None
-                and not (g.last_offset < w_rec.first_offset or g.first_offset > w_rec.last_offset)
-            ]
+            if group_index is None:
+                group_index = self.local_store.group_index(source, partition)
+            matching_groups = []
+            if w_rec.first_offset is not None and w_rec.last_offset is not None:
+                matching_groups = self.local_store.groups_in_range(group_index, w_rec.first_offset, w_rec.last_offset)
+
+            # Fetch the groups' events from Elasticsearch in parallel; verified in order below.
+            raw_mode = all(g.dataset_mode == "raw" for g in matching_groups)
+            futures: Dict[int, Any] = {}
+
+            def _submit(i: int) -> None:
+                if i < len(matching_groups) and i not in futures:
+                    g = matching_groups[i]
+                    futures[i] = self._pool.submit(
+                        fetch_window_events_robust, client=self.es_client, target=es_target,
+                        source_filter=f"{source}:{partition}", first_offset=g.first_offset,
+                        last_offset=g.last_offset, batch_size=self.fetch_batch_size,
+                        source_includes=RAW_SOURCE_FIELDS if raw_mode else None)
+
+            for i in range(self.fetch_parallelism):
+                _submit(i)
 
             if not matching_groups and w_rec.group_roots:
                 win_errors.append(f"Pencere {w_rec.window_id} için yerel depoda grup kayıtları bulunamadı!")
                 win_status = "BOZULMA TESPİT EDİLDİ"
                 corruption_count += 1
 
-            for matched_grp in matching_groups:
+            for gi, matched_grp in enumerate(matching_groups):
                 # 1. WORM Cross-Check
                 if self.worm_store:
                     worm_key = f"groups/{source}/{partition}/{matched_grp.group_id}.json"
@@ -310,15 +337,10 @@ class RangeVerificationEngine:
                     win_status = "BOZULMA TESPİT EDİLDİ"
                     corruption_count += 1
 
-                # 2. Fetch events from Elasticsearch
+                # 2. Fetch events from Elasticsearch (started in parallel above)
                 try:
-                    es_events = fetch_window_events_robust(
-                        client=self.es_client,
-                        target=es_target,
-                        source_filter=f"{source}:{partition}",
-                        first_offset=matched_grp.first_offset,
-                        last_offset=matched_grp.last_offset
-                    )
+                    _submit(gi + self.fetch_parallelism)
+                    es_events = futures.pop(gi).result()
                 except ElasticsearchAccessException as e:
                     win_status = "DOĞRULANAMADI (ERİŞİM HATASI)"
                     access_error_count += 1

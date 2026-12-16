@@ -81,7 +81,8 @@ class IElasticsearchClient:
         query: Dict[str, Any],
         sort_fields: List[Dict[str, str]],
         size: int = 1000,
-        search_after: Optional[List[Any]] = None
+        search_after: Optional[List[Any]] = None,
+        source_includes: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         pass
 
@@ -150,7 +151,8 @@ class MockElasticsearchCluster(IElasticsearchClient):
         query: Dict[str, Any],
         sort_fields: List[Dict[str, str]],
         size: int = 1000,
-        search_after: Optional[List[Any]] = None
+        search_after: Optional[List[Any]] = None,
+        source_includes: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         self._search_call_count += 1
 
@@ -485,7 +487,8 @@ class ElasticsearchClient(IElasticsearchClient):
         query: Dict[str, Any],
         sort_fields: List[Dict[str, str]],
         size: int = 1000,
-        search_after: Optional[List[Any]] = None
+        search_after: Optional[List[Any]] = None,
+        source_includes: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         body = {
             "size": size,
@@ -495,6 +498,9 @@ class ElasticsearchClient(IElasticsearchClient):
         }
         if search_after:
             body["search_after"] = search_after
+        if source_includes:
+            body["_source"] = {"includes": source_includes}
+        body["track_total_hits"] = False
 
         # allow_partial_search_results is a URL parameter; Elasticsearch rejects it in the body
         # ("Unknown key for a VALUE_BOOLEAN in [allow_partial_search_results]").
@@ -707,7 +713,8 @@ def fetch_window_events_robust(
     first_offset: int,
     last_offset: int,
     batch_size: int = 1000,
-    max_retries: int = 3
+    max_retries: int = 3,
+    source_includes: Optional[List[str]] = None
 ) -> List[Dict[str, Any]]:
     """
     Robustly fetches events for a window using PIT and search_after.
@@ -739,7 +746,8 @@ def fetch_window_events_robust(
                     query=query,
                     sort_fields=sort_fields,
                     size=batch_size,
-                    search_after=search_after
+                    search_after=search_after,
+                    **({"source_includes": source_includes} if source_includes else {})
                 )
                 hits = resp.get("hits", {}).get("hits", [])
                 if not hits:

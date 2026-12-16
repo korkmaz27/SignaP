@@ -98,7 +98,9 @@ def parse_event(ev: Dict[str, Any]) -> Tuple[str, int, int, str]:
 class LiveSealer:
     def __init__(self, store_dir: str, state_dir: str, priv_pem: str, pub_pem: str,
                  config: Optional[SealerConfig] = None, tick_seconds: float = 2.0,
-                 wal_compact_bytes: int = 64 * 1024 * 1024, clock=time.time):
+                 wal_compact_bytes: int = 64 * 1024 * 1024, clock=time.time,
+                 seal_epochs: bool = True, owner_id: Optional[str] = None,
+                 owners_dir: Optional[str] = None):
         self.state_dir = os.path.abspath(state_dir)
         os.makedirs(self.state_dir, exist_ok=True)
         self.state_file = os.path.join(self.state_dir, "live_sealer_state.json")
@@ -107,7 +109,16 @@ class LiveSealer:
         self.tick_seconds = tick_seconds
         self.wal_compact_bytes = wal_compact_bytes
 
-        self.service = SealerService(store_dir, initial_config=config or SealerConfig(),
+        # seal_epochs=False: this sealer is one shard of several; epochs (cross-partition)
+        # are sealed by a single EpochAggregator in the main process instead.
+        self.seal_epochs = seal_epochs
+        # owner_id/owners_dir: each (source, partition) may be sealed by exactly one shard.
+        self.owner_id = owner_id
+        self.owners_dir = owners_dir
+        self._owned: Dict[Tuple[str, int], bool] = {}
+        if owners_dir:
+            os.makedirs(owners_dir, exist_ok=True)
+        self.service = SealerService(store_dir, initial_config=config or SealerConfig(group_max_events=50000),
                                      platform_priv_key_pem=priv_pem, platform_pub_key_pem=pub_pem)
         self._lock = threading.RLock()
         self._last_seq: Dict[Tuple[str, int], int] = {}
@@ -201,6 +212,7 @@ class LiveSealer:
 
         # replay WAL events that were acknowledged but not yet in a sealed group
         replayed = 0
+        self._last_seq_replayed: Dict[Tuple[str, int], int] = {}
         if os.path.exists(self.wal_file):
             with open(self.wal_file, "r", encoding="utf-8") as f:
                 for line in f:
@@ -211,15 +223,21 @@ class LiveSealer:
                         r = json.loads(line)
                     except ValueError:
                         break  # torn last line: it was never acknowledged
-                    key = (r["s"], int(r["p"]))
-                    seq = int(r["q"])
-                    if seq <= self._sealed_upto.get(key, -1):
-                        continue
-                    rec = LiveRecord(key[0], key[1], seq, float(r["t"]), r["o"])
-                    self._last_ts = max(self._last_ts, rec.ts)
-                    self.service.process_record(rec)
-                    self._last_seq[key] = max(self._last_seq.get(key, -1), seq)
-                    replayed += 1
+                    rows = r["e"] if "e" in r else [[r["s"], r["p"], r["q"], r["o"]]]
+                    ts = float(r["t"])
+                    recs = []
+                    for src, part, seq, original in rows:
+                        key = (src, int(part))
+                        seq = int(seq)
+                        if seq <= self._sealed_upto.get(key, -1) or seq <= self._last_seq_replayed.get(key, -1):
+                            continue
+                        recs.append(LiveRecord(key[0], key[1], seq, ts, original))
+                        self._last_seq[key] = max(self._last_seq.get(key, -1), seq)
+                        self._last_seq_replayed[key] = seq
+                    if recs:
+                        self._last_ts = max(self._last_ts, ts)
+                        self._process_batch(recs, ts)
+                        replayed += len(recs)
         self.replayed_on_start = replayed
         self._compact_wal()
         self._save_state()
@@ -229,12 +247,13 @@ class LiveSealer:
         gm = self.service.group_manager
         fd, tmp = tempfile.mkstemp(dir=self.state_dir, prefix=".wal_", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            by_ts: Dict[float, list] = {}
             for st in gm._open_groups.values():
                 for rec in st.records:
-                    f.write(json.dumps({"s": rec.topic, "p": rec.partition, "q": rec.offset,
-                                        "t": rec.timestamp_ms / 1000.0,
-                                        "o": rec.value_as_json()["event"]["original"]},
-                                       ensure_ascii=False) + "\n")
+                    by_ts.setdefault(rec.ts, []).append(
+                        [rec.topic, rec.partition, rec.offset, rec.original])
+            for t in sorted(by_ts):
+                f.write(json.dumps({"t": t, "e": by_ts[t]}, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
         old = getattr(self, "_wal", None)
@@ -245,13 +264,53 @@ class LiveSealer:
 
     # ------------------------------------------------------------------ ingest
 
+    def _owns(self, key: Tuple[str, int]) -> bool:
+        """Claims (source, partition) for this shard on first use; False if another shard owns it."""
+        if not self.owners_dir or not self.owner_id:
+            return True
+        cached = self._owned.get(key)
+        if cached is not None:
+            return cached
+        path = os.path.join(self.owners_dir, f"{key[0]}__{key[1]}")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, "w") as f:
+                f.write(self.owner_id)
+            owner = self.owner_id
+        except FileExistsError:
+            with open(path, "r") as f:
+                owner = f.read().strip()
+        ok = owner == self.owner_id
+        self._owned[key] = ok
+        return ok
+
+    def _process_batch(self, records: List[LiveRecord], ts: float) -> None:
+        """Same result as SealerService.process_record per record, with window/epoch checks once per batch."""
+        svc = self.service
+        cfg = svc.config
+        for key in {(r.topic, r.partition) for r in records}:
+            for w in svc.window_manager.check_and_seal_windows(key[0], key[1], ts, cfg):
+                svc._sealed_windows_count += 1
+                if self.seal_epochs:
+                    svc.epoch_manager.record_sealed_window(w)
+        if self.seal_epochs:
+            svc._sealed_epochs_count += len(svc.epoch_manager.check_and_seal_epochs(ts))
+        svc._latest_seen_timestamp = max(svc._latest_seen_timestamp, ts)
+        add = svc.group_manager.add_record
+        record_group = svc.window_manager.record_sealed_group
+        for rec in records:
+            grp = add(rec, cfg)
+            if grp is not None:
+                svc._sealed_groups_count += 1
+                record_group(grp)
+
     def ingest(self, events: List[Any]) -> Dict[str, Any]:
         """Seals a batch. Returns counts; raises nothing for bad events (they are counted)."""
         res = {"accepted": 0, "duplicates": 0, "gaps": 0, "rejected": 0, "errors": []}
         with self._lock:
             ts = self._now()
             accepted: List[LiveRecord] = []
-            lines: List[str] = []
+            wal_rows: List[list] = []
             batch_last: Dict[Tuple[str, int], int] = {}
             for ev in events:
                 try:
@@ -262,6 +321,11 @@ class LiveSealer:
                         res["errors"].append(str(e))
                     continue
                 key = (src, part)
+                if not self._owns(key):
+                    res["rejected"] += 1
+                    if len(res["errors"]) < 5:
+                        res["errors"].append(f"{src}:{part} başka bir dinleyiciye (shard) ait")
+                    continue
                 last = batch_last.get(key, self._last_seq.get(key, -1))
                 if seq <= last:
                     res["duplicates"] += 1
@@ -270,15 +334,14 @@ class LiveSealer:
                     res["gaps"] += 1
                 batch_last[key] = seq
                 accepted.append(LiveRecord(src, part, seq, ts, original))
-                lines.append(json.dumps({"s": src, "p": part, "q": seq, "t": ts, "o": original},
-                                        ensure_ascii=False))
+                wal_rows.append([src, part, seq, original])
 
             if accepted:
-                self._wal.write("\n".join(lines) + "\n")
+                # one JSON line per batch: a torn last line was never acknowledged
+                self._wal.write(json.dumps({"t": ts, "e": wal_rows}, ensure_ascii=False) + "\n")
                 self._wal.flush()
                 os.fsync(self._wal.fileno())
-                for rec in accepted:
-                    self.service.process_record(rec)
+                self._process_batch(accepted, ts)
                 self._last_seq.update(batch_last)
 
             res["accepted"] = len(accepted)
@@ -302,9 +365,10 @@ class LiveSealer:
                 wins = self.service.window_manager.check_and_seal_windows(src, part, now, self.service.config)
                 for w in wins:
                     self.service._sealed_windows_count += 1
-                    self.service.epoch_manager.record_sealed_window(w)
+                    if self.seal_epochs:
+                        self.service.epoch_manager.record_sealed_window(w)
                     sealed_any = True
-            eps = self.service.epoch_manager.check_and_seal_epochs(now)
+            eps = self.service.epoch_manager.check_and_seal_epochs(now) if self.seal_epochs else []
             if eps:
                 self.service._sealed_epochs_count += len(eps)
                 sealed_any = True

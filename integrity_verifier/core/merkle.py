@@ -8,8 +8,31 @@ cryptographic agility (SHA-256, SHA-384, SHA-512),
 and audit path (Merkle proof) generation and verification.
 """
 
+import hashlib
 from typing import List, Dict, Any, Tuple, Optional
 from integrity_verifier.core.crypto import compute_hash_bytes, DEFAULT_HASH_ALGO
+
+_HASHES = {"sha256": hashlib.sha256, "sha384": hashlib.sha384, "sha512": hashlib.sha512}
+
+
+def _rfc6962_root(leaves: List[bytes], algo: str) -> bytes:
+    """
+    Iterative RFC 6962 Merkle tree hash.  Pairing level by level and promoting an odd
+    last node unchanged gives exactly MTH() of RFC 6962 (split at the largest power of
+    two smaller than n), without recursion or list slicing.
+    """
+    h = _HASHES.get(algo.lower().replace("-", ""))
+    if h is None:
+        raise ValueError(f"Unsupported hash algorithm: {algo}")
+    if not leaves:
+        return h(b"").digest()
+    level = [h(b"\x00" + leaf).digest() for leaf in leaves]
+    while len(level) > 1:
+        nxt = [h(b"\x01" + level[i] + level[i + 1]).digest() for i in range(0, len(level) - 1, 2)]
+        if len(level) % 2:
+            nxt.append(level[-1])
+        level = nxt
+    return level[0]
 
 
 def largest_power_of_2_less_than(n: int) -> int:
@@ -50,7 +73,7 @@ class MerkleTree:
     @property
     def root(self) -> bytes:
         if self._root is None:
-            self._root = self._build_tree_recursive(self.leaves)
+            self._root = _rfc6962_root(self.leaves, self.algo)
         return self._root
 
     @property

@@ -6,6 +6,10 @@ Standard library only, zero external dependencies.
 
 from typing import Any, Dict, List, Optional
 import math
+import re
+
+# Characters that need escaping under RFC 8785: '"', '\\' and U+0000..U+001F.
+_NEEDS_ESCAPE = re.compile(r'["\\\x00-\x1f]')
 
 
 def _format_number(val: Any) -> str:
@@ -75,6 +79,8 @@ def _escape_string(s: str) -> str:
     Escapes a string according to RFC 8785 Section 3.2.2.2.
     Only escapes quotation mark, reverse solidus, and control chars U+0000..U+001F.
     """
+    if _NEEDS_ESCAPE.search(s) is None:  # fast path: nothing to escape
+        return '"' + s + '"'
     res = ['"']
     for ch in s:
         cp = ord(ch)

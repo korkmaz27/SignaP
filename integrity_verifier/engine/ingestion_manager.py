@@ -206,9 +206,13 @@ class IngestionManager:
     Enforces admin-only modification of integration parameters.
     """
 
-    def __init__(self, config_dir: str, auto_start_logstash: bool = True, live_sealer=None):
+    def __init__(self, config_dir: str, auto_start_logstash: bool = True, live_sealer=None,
+                 shard_supervisor=None):
         # When a LiveSealer is given, Logstash listeners seal incoming events instead of only counting them.
         self.live_sealer = live_sealer
+        # When a ShardSupervisor is given, every Logstash integration runs as its own sealing
+        # process (scales across CPU cores); the listener is served by that process.
+        self.shard_supervisor = shard_supervisor
         self.config_dir = os.path.abspath(config_dir)
         os.makedirs(self.config_dir, exist_ok=True)
         self.config_file = os.path.join(self.config_dir, "ingestion_config.json")
@@ -555,8 +559,10 @@ class IngestionManager:
         with self._lock:
             now = time.time()
             computed_items = []
-            for item in self.integrations:
-                it = dict(item)
+            items = [dict(i) for i in self.integrations]
+            if self.shard_supervisor is not None:
+                self._refresh_from_shards(items)
+            for it in items:
                 health = compute_health(it, now)
                 it.update(health)
                 computed_items.append(it)
@@ -718,6 +724,8 @@ class IngestionManager:
 
                 if old_port != target.get("listener_port") or old_enabled != target.get("enabled"):
                     restart_needed = True
+                if self.shard_supervisor is not None and (data.get("auth_token") or data.get("clear_auth_token")):
+                    restart_needed = True
 
                 target["status"] = "LISTENING" if target["enabled"] else "DISABLED"
                 target["status_detail"] = f"Port {target.get('listener_port')} üzerinde dinleniyor."
@@ -741,6 +749,8 @@ class IngestionManager:
                 return False, f"Entegrasyon bulunamadı: {integration_id}"
 
             self._stop_single_logstash_listener(integration_id)
+            if self.shard_supervisor is not None:
+                self.shard_supervisor.release_partitions(integration_id)
             self.integrations = [i for i in self.integrations if i["id"] != integration_id]
             self._save_config()
             return True, None
@@ -862,8 +872,35 @@ class IngestionManager:
             return next((i for i in self.integrations if i.get("id") == integration_id), None)
 
     def get_sealing_status(self) -> Dict[str, Any]:
+        if self.shard_supervisor is not None:
+            return self.shard_supervisor.aggregate()
         sealer = getattr(self, "live_sealer", None)
         return sealer.status() if sealer else {"enabled": False}
+
+    def _refresh_from_shards(self, items: List[Dict[str, Any]]) -> None:
+        """Fills per-integration counters/health from the shard processes."""
+        sup = self.shard_supervisor
+        for it in items:
+            if it.get("type") != "logstash":
+                continue
+            if not it.get("enabled", True):
+                continue
+            st = sup.status(it["id"], timeout=0.5) if sup.is_running(it["id"]) else {}
+            sealing = st.get("sealing") or {}
+            stats = sealing.get("stats") or {}
+            if not st or st.get("status") != "listening":
+                it["status"] = "ERROR"
+                it["status_detail"] = f"Mühürleme süreci çalışmıyor ({st.get('error', 'durmuş')})."
+                continue
+            it["events_received"] = int(stats.get("accepted", 0)) + int(stats.get("duplicates", 0))
+            it["events_sealed"] = int(stats.get("accepted", 0))
+            if stats.get("last_batch_at"):
+                it["last_event_timestamp"] = float(stats["last_batch_at"])
+                it["last_event_time"] = datetime.fromtimestamp(float(stats["last_batch_at"]), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            it["status"] = "INGESTING" if stats.get("last_batch_at") else "LISTENING"
+            it["status_detail"] = (f"Mühürleme süreci pid={st.get('pid')}: {stats.get('accepted', 0)} olay, "
+                                   f"{len(sealing.get('partitions', []))} kaynak/partition, "
+                                   f"{stats.get('rejected', 0)} reddedildi.")
 
     def record_logstash_events(self, count: int = 1, integration_id: Optional[str] = None,
                                sealing: Optional[Dict[str, Any]] = None) -> None:
@@ -896,6 +933,11 @@ class IngestionManager:
     def _start_single_logstash_listener(self, integration: Dict[str, Any]) -> Tuple[bool, str]:
         iid = integration["id"]
         self._stop_single_logstash_listener(iid)
+        if self.shard_supervisor is not None:
+            ok, msg = self.shard_supervisor.start(integration)
+            integration["status"] = "LISTENING" if ok else "ERROR"
+            integration["status_detail"] = msg
+            return ok, msg
 
         host = str(integration.get("listener_host", "0.0.0.0"))
         port = int(integration.get("listener_port", 5044))
@@ -919,6 +961,8 @@ class IngestionManager:
             return False, f"Port {port} dinlenemedi: {str(exc)}"
 
     def _stop_single_logstash_listener(self, integration_id: str) -> None:
+        if self.shard_supervisor is not None:
+            self.shard_supervisor.stop(integration_id)
         server = self._servers.pop(integration_id, None)
         self._threads.pop(integration_id, None)
         if server:

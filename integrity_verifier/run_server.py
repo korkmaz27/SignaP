@@ -6,6 +6,7 @@ Zero external pip dependencies.
 
 from datetime import datetime, timezone, timedelta
 import json
+import atexit
 import os
 import sys
 
@@ -32,7 +33,7 @@ from integrity_verifier.engine.ingestion_manager import IngestionManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
 from integrity_verifier.storage.local_store import LocalStore
-from integrity_verifier.sealer.live import LiveSealer
+from integrity_verifier.sealer.shard import ShardSupervisor, EpochAggregator, migrate_inprocess_state
 
 
 def setup_sample_data(store: LocalStore, es: MockElasticsearchCluster, priv_key: str, pub_key: str, audit: AuditLogger):
@@ -238,17 +239,22 @@ def main():
     ntp_manager = NTPManager(ntp_dir)
 
     ingestion_dir = os.path.join(data_dir, "ingestion")
-    # Live sealing of events pushed by Logstash into the same local store the verifier reads.
-    live_sealer = LiveSealer(
+    # Live sealing of events pushed by Logstash: one sealing process per Logstash integration
+    # (port), all writing into the local store the verifier reads; epochs sealed here.
+    keys_dir = os.path.join(data_dir, "keys")
+    msg = migrate_inprocess_state(os.path.join(data_dir, "live_sealer"), local_store_dir, priv_key, pub_key)
+    if msg:
+        print(f"Canlı mühürleyici geçişi: {msg}")
+    shard_supervisor = ShardSupervisor(
         store_dir=local_store_dir,
-        state_dir=os.path.join(data_dir, "live_sealer"),
-        priv_pem=priv_key,
-        pub_pem=pub_key,
+        state_root=os.path.join(data_dir, "sealer"),
+        priv_key_path=os.path.join(keys_dir, "platform_private.pem"),
+        pub_key_path=os.path.join(keys_dir, "platform_public.pem"),
     )
-    live_sealer.start()
-    if live_sealer.replayed_on_start:
-        print(f"Canlı mühürleyici: WAL'dan {live_sealer.replayed_on_start} olay yeniden işlendi.")
-    ingestion_manager = IngestionManager(ingestion_dir, live_sealer=live_sealer)
+    atexit.register(shard_supervisor.stop_all)
+    epoch_aggregator = EpochAggregator(local_store_dir, priv_key)
+    epoch_aggregator.start()
+    ingestion_manager = IngestionManager(ingestion_dir, shard_supervisor=shard_supervisor)
 
     auth_manager = AuthManager(auth_dir, syslog_forwarder=syslog_forwarder)
     router = APIRouter(

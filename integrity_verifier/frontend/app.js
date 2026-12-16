@@ -3358,21 +3358,27 @@ function renderSealingStatus(sealing) {
   const st = sealing.stats || {};
   const parts = sealing.partitions || [];
   badge.className = 'badge badge-success';
-  badge.textContent = `Aktif · ${parts.length} kaynak/partition`;
+  const shards = sealing.shards || [];
+  const upShards = shards.filter(x => x.status === 'listening').length;
+  badge.textContent = shards.length
+    ? `Aktif · ${upShards}/${shards.length} süreç · ${parts.length} kaynak/partition`
+    : `Aktif · ${parts.length} kaynak/partition`;
+  if (shards.length && upShards < shards.length) badge.className = 'badge badge-danger';
   const fmt = n => (n || 0).toLocaleString('tr-TR');
   totals.innerHTML = `Kabul edilen: <strong>${fmt(st.accepted)}</strong> · Tekrar (yok sayıldı): ${fmt(st.duplicates)} · ` +
     `Sıra boşluğu: ${fmt(st.gaps)} · Reddedilen: ${fmt(st.rejected)} · ` +
     `Bu oturumda mühürlenen grup/pencere/dönem: ${fmt(sealing.sealed_groups)} / ${fmt(sealing.sealed_windows)} / ${fmt(sealing.sealed_epochs)}` +
     (st.last_error ? `<br><span style="color: var(--danger, #ef4444);">Son hata: ${escapeHtml(String(st.last_error))}</span>` : '');
   if (!parts.length) {
-    body.innerHTML = '<tr><td colspan="5" style="color: var(--text-muted); font-size: 12px;">Henüz mühürlenen olay yok. Logstash http çıkışını bu sunucuya yönlendirin.</td></tr>';
+    body.innerHTML = '<tr><td colspan="6" style="color: var(--text-muted); font-size: 12px;">Henüz mühürlenen olay yok. Logstash http çıkışını bu sunucuya yönlendirin.</td></tr>';
     return;
   }
   body.innerHTML = parts.map(p => {
     const end = p.open_window_end ? new Date(p.open_window_end * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '-';
     return `<tr><td style="font-family: monospace; font-size: 12.5px;">${escapeHtml(p.source)}</td>` +
       `<td>${p.partition}</td><td style="font-family: monospace;">${fmt(p.last_seq)}</td>` +
-      `<td style="font-family: monospace;">${fmt(p.sealed_upto)}</td><td style="font-size: 12px;">${end}</td></tr>`;
+      `<td style="font-family: monospace;">${fmt(p.sealed_upto)}</td><td style="font-size: 12px;">${end}</td>` +
+      `<td style="font-family: monospace; font-size: 11.5px;">${escapeHtml(p.shard || '-')}</td></tr>`;
   }).join('');
 }
 
