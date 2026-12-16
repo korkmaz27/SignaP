@@ -434,6 +434,12 @@ class APIRouter:
             jobs = self.job_manager.list_jobs()
             return 200, {"Content-Type": "application/json"}, json.dumps(jobs, ensure_ascii=False).encode("utf-8")
 
+        if method == "GET" and path == "/api/verification/sources":
+            store = getattr(self.job_manager, "local_store", None)
+            sources = store.list_sources() if store is not None else {}
+            body = {"sources": [{"source": s, "partitions": p} for s, p in sources.items()]}
+            return 200, {"Content-Type": "application/json"}, json.dumps(body, ensure_ascii=False).encode("utf-8")
+
         if method == "POST" and path == "/api/verification/estimate":
             return self._handle_estimate(json_data)
 

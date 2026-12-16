@@ -574,6 +574,48 @@ function showLoginOverlay() {
 function hideLoginOverlay() {
   const overlay = document.getElementById('loginOverlay');
   if (overlay) overlay.style.display = 'none';
+  loadVerifySources();
+}
+
+// Fills the "Veri Akışı / Kaynak" list with the sources that actually have sealed
+// windows on this server. Keeps the built-in list if none exist yet.
+async function loadVerifySources() {
+  const select = document.getElementById('verifySource');
+  if (!select || !state.token) return;
+  try {
+    const res = await fetch('/api/verification/sources', {
+      headers: { 'Authorization': `Bearer ${state.token}` }
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const sources = (data && data.sources) || [];
+    if (!sources.length) return;
+
+    const previous = select.value;
+    select.innerHTML = '';
+    state.verifySources = {};
+    sources.forEach(({ source, partitions }) => {
+      state.verifySources[source] = partitions;
+      const opt = document.createElement('option');
+      opt.value = source;
+      opt.textContent = `${source} (${partitions.length} bölüm)`;
+      select.appendChild(opt);
+    });
+    if (state.verifySources[previous]) select.value = previous;
+    updateVerifyPartitionLimit();
+    select.onchange = updateVerifyPartitionLimit;
+  } catch (_) { /* liste alınamazsa varsayılan seçenekler kalır */ }
+}
+
+function updateVerifyPartitionLimit() {
+  const select = document.getElementById('verifySource');
+  const input = document.getElementById('verifyPartition');
+  const parts = (state.verifySources || {})[select && select.value];
+  if (!input || !parts || !parts.length) return;
+  input.min = Math.min(...parts);
+  input.max = Math.max(...parts);
+  input.title = `Mevcut bölümler: ${parts.join(', ')}`;
+  if (!parts.includes(Number(input.value))) input.value = parts[0];
 }
 
 async function handleLogin(e) {
@@ -3805,11 +3847,17 @@ function showToast(message, type = 'info') {
   }, 4000);
 }
 
+// The time inputs are labelled and pre-filled as UTC, so their value must be read as UTC.
+// (new Date("YYYY-MM-DDTHH:MM") would interpret it in the browser's local time zone and
+// shift the requested range by the UTC offset, e.g. 3 hours in Türkiye.)
 function toIsoUtc(datetimeLocalVal) {
   if (!datetimeLocalVal) return null;
-  const d = new Date(datetimeLocalVal);
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2})?/.exec(datetimeLocalVal);
+  if (!m) return null;
+  const iso = `${m[1]}T${m[2]}${m[3] || ':00'}Z`;
+  const d = new Date(iso);
   if (isNaN(d.getTime())) return null;
-  return d.toISOString().replace('.000Z', 'Z');
+  return iso;
 }
 
 function escapeHtml(str) {
