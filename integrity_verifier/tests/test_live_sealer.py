@@ -190,3 +190,36 @@ class TestLogstashListenerSealing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestIntegrationLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_deleted_defaults_stay_deleted(self):
+        mgr = IngestionManager(self.tmp, auto_start_logstash=False)
+        for iid in ("kafka-primary", "logstash-primary"):
+            ok, err = mgr.delete_integration(iid, ["admin"])
+            self.assertTrue(ok, err)
+        self.assertEqual(mgr.get_status()["integrations"], [])
+        self.assertEqual(IngestionManager(self.tmp, auto_start_logstash=False).get_status()["integrations"], [])
+
+    def test_change_listener_port(self):
+        import socket
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0))
+            port = so.getsockname()[1]
+        mgr = IngestionManager(self.tmp, auto_start_logstash=False)
+        mgr.auto_start_logstash = True
+        try:
+            ok, err, item = mgr.update_integration("logstash-primary", {"listener_port": port}, ["admin"])
+            self.assertTrue(ok, err)
+            self.assertEqual(mgr._servers["logstash-primary"].server_address[1], port)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            for iid in list(mgr._servers):
+                mgr._stop_single_logstash_listener(iid)

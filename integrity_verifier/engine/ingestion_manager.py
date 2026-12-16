@@ -448,7 +448,7 @@ class IngestionManager:
         ls = self._get_primary_logstash()
         ls["events_received"] = int(val)
 
-    def _get_primary_kafka(self) -> Dict[str, Any]:
+    def _get_primary_kafka(self, create: bool = True) -> Dict[str, Any]:
         for i in self.integrations:
             if i.get("type") == "kafka":
                 return i
@@ -464,12 +464,16 @@ class IngestionManager:
             "security_protocol": "SSL",
             "status": "CONNECTED",
             "events_received": 0,
-            "last_event_timestamp": time.time()
+            "last_event_timestamp": None
         }
+        if not create:  # deleted by the admin: report defaults, do not resurrect it
+            new_k["enabled"] = False
+            new_k["status"] = "DISABLED"
+            return new_k
         self.integrations.append(new_k)
         return new_k
 
-    def _get_primary_logstash(self) -> Dict[str, Any]:
+    def _get_primary_logstash(self, create: bool = True) -> Dict[str, Any]:
         for i in self.integrations:
             if i.get("type") == "logstash":
                 return i
@@ -484,8 +488,12 @@ class IngestionManager:
             "endpoint_path": "/api/ingest/logstash",
             "status": "LISTENING",
             "events_received": 0,
-            "last_event_timestamp": time.time()
+            "last_event_timestamp": None
         }
+        if not create:
+            new_ls["enabled"] = False
+            new_ls["status"] = "DISABLED"
+            return new_ls
         self.integrations.append(new_ls)
         return new_ls
 
@@ -515,8 +523,8 @@ class IngestionManager:
 
     def _save_config(self) -> None:
         with self._lock:
-            k = self._get_primary_kafka()
-            ls = self._get_primary_logstash()
+            k = self._get_primary_kafka(create=False)
+            ls = self._get_primary_logstash(create=False)
             data = {
                 "integrations": self.integrations,
                 "kafka": dict(k),
@@ -553,8 +561,8 @@ class IngestionManager:
                 it.update(health)
                 computed_items.append(it)
 
-            k = dict(self._get_primary_kafka())
-            ls = dict(self._get_primary_logstash())
+            k = dict(self._get_primary_kafka(create=False))
+            ls = dict(self._get_primary_logstash(create=False))
 
             k_status = k.get("status", "CONNECTED") if k.get("enabled", True) else "DISABLED"
             ls_status = ls.get("status", "LISTENING") if ls.get("enabled", True) else "DISABLED"
@@ -864,7 +872,7 @@ class IngestionManager:
             if integration_id:
                 target = next((i for i in self.integrations if i["id"] == integration_id), None)
             if not target:
-                target = self._get_primary_logstash()
+                target = self._get_primary_logstash(create=False)
 
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
             target["events_received"] = int(target.get("events_received", 0)) + (max(1, count) if sealing is None else count)
