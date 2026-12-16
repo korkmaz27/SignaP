@@ -1269,7 +1269,66 @@ async function loadJobResults(jobId) {
   }
 }
 
+// The results API returns RangeVerificationResult.to_dict() (status, actual_verified_range,
+// corruption_count, windows[].groups[] ...). The dashboard was written for another shape
+// (overall_status, actual_aligned_range, corrupted_count, groups_breakdown ...); reading a
+// missing field threw and left every counter at 0. Map the API shape onto what the view uses.
+const GROUP_STATUS_MAP = {
+  'DOĞRULANDI': 'VERIFIED',
+  'YETKİLİ DEĞİŞİKLİK': 'AUTHORIZED_ALTERATION',
+  'BOZULMA TESPİT EDİLDİ': 'CORRUPTED',
+  'MÜHÜR BEKLENİYOR': 'UNSEALED_WINDOW',
+  'SAKLAMA SÜRESİ DOLDU': 'EXPIRED_RETENTION'
+};
+
+function normalizeVerificationResult(res) {
+  if (!res || res.groups_breakdown) return res;   // already in dashboard shape
+  const windows = res.windows || [];
+  const breakdown = [];
+  let verifiedEvents = 0, verifiedGroups = 0;
+
+  windows.forEach(w => {
+    const groups = w.groups || [];
+    if (!groups.length) {
+      breakdown.push({
+        window_start: w.start_time, window_end: w.end_time, group_id: '-',
+        event_count: w.event_count || 0, es_root_hash: null, worm_root_hash: null,
+        status: GROUP_STATUS_MAP[w.status] || w.status
+      });
+      return;
+    }
+    groups.forEach(g => {
+      const st = GROUP_STATUS_MAP[g.status] || g.status;
+      if (st === 'VERIFIED' || st === 'AUTHORIZED_ALTERATION') verifiedEvents += g.events || 0;
+      if (st === 'VERIFIED') verifiedGroups += 1;
+      breakdown.push({
+        window_start: w.start_time, window_end: w.end_time, group_id: g.group_id,
+        event_count: (g.sealed_events !== undefined && g.sealed_events !== g.events)
+          ? `${g.events} / ${g.sealed_events}` : g.events,
+        es_root_hash: g.es_root_hash || null,
+        worm_root_hash: g.sealed_root_hash || null,
+        status: st
+      });
+    });
+  });
+
+  const empty = { start_time: '-', end_time: '-' };
+  return Object.assign({}, res, {
+    overall_status: res.status,
+    requested_range: res.requested_range || empty,
+    actual_aligned_range: res.actual_verified_range || res.actual_aligned_range || empty,
+    corrupted_count: res.corruption_count || 0,
+    authorized_alterations_count: res.authorized_alterations_count || 0,
+    total_events_verified: verifiedEvents,
+    verified_groups_count: verifiedGroups,
+    unsealed_windows_count: res.awaiting_seal_count || 0,
+    expired_windows_count: res.expired_retention_count || 0,
+    groups_breakdown: breakdown
+  });
+}
+
 function renderResultsDashboard(jobId, res) {
+  res = normalizeVerificationResult(res);
   const resultsCard = document.getElementById('resultsCard');
   resultsCard.style.display = 'block';
 

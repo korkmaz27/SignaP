@@ -352,7 +352,10 @@ class RangeVerificationEngine:
                     group_details.append({
                         "group_id": matched_grp.group_id,
                         "status": "DOĞRULANDI",
-                        "events": computed_count
+                        "events": computed_count,
+                        "es_root_hash": computed_root,
+                        "sealed_root_hash": matched_grp.group_merkle_root,
+                        "sealed_events": matched_grp.event_count,
                     })
                 else:
                     # Reconciliation with authorized alterations
@@ -393,7 +396,10 @@ class RangeVerificationEngine:
                             "group_id": matched_grp.group_id,
                             "status": "YETKİLİ DEĞİŞİKLİK",
                             "alteration_id": alts[0].alteration_id,
-                            "events": computed_count
+                            "events": computed_count,
+                            "es_root_hash": computed_root,
+                            "sealed_root_hash": matched_grp.group_merkle_root,
+                            "sealed_events": matched_grp.event_count,
                         })
                     else:
                         # Either unauthorized alteration or authorized alteration does not fully explain mismatch
@@ -405,7 +411,10 @@ class RangeVerificationEngine:
                         group_details.append({
                             "group_id": matched_grp.group_id,
                             "status": "BOZULMA TESPİT EDİLDİ",
-                            "events": computed_count
+                            "events": computed_count,
+                            "es_root_hash": computed_root,
+                            "sealed_root_hash": matched_grp.group_merkle_root,
+                            "sealed_events": matched_grp.event_count,
                         })
 
             if win_errors:
