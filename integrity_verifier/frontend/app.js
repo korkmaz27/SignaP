@@ -3336,9 +3336,44 @@ async function loadIngestionSettings() {
 
     // Render line-by-line table
     renderIntegrationsTable(state.integrations, isAdmin);
+    renderSealingStatus(data.sealing);
   } catch (err) {
     console.error('Load ingestion settings error:', err);
   }
+}
+
+function renderSealingStatus(sealing) {
+  const card = document.getElementById('sealingStatusCard');
+  if (!card) return;
+  const badge = document.getElementById('sealingSummaryBadge');
+  const totals = document.getElementById('sealingTotals');
+  const body = document.getElementById('sealingPartitionsBody');
+  if (!sealing || !sealing.enabled) {
+    badge.className = 'badge badge-warning';
+    badge.textContent = 'Mühürleme kapalı';
+    totals.textContent = 'Bu sunucuda canlı mühürleyici çalışmıyor; Logstash dinleyicisi yalnızca olay sayar.';
+    body.innerHTML = '';
+    return;
+  }
+  const st = sealing.stats || {};
+  const parts = sealing.partitions || [];
+  badge.className = 'badge badge-success';
+  badge.textContent = `Aktif · ${parts.length} kaynak/partition`;
+  const fmt = n => (n || 0).toLocaleString('tr-TR');
+  totals.innerHTML = `Kabul edilen: <strong>${fmt(st.accepted)}</strong> · Tekrar (yok sayıldı): ${fmt(st.duplicates)} · ` +
+    `Sıra boşluğu: ${fmt(st.gaps)} · Reddedilen: ${fmt(st.rejected)} · ` +
+    `Bu oturumda mühürlenen grup/pencere/dönem: ${fmt(sealing.sealed_groups)} / ${fmt(sealing.sealed_windows)} / ${fmt(sealing.sealed_epochs)}` +
+    (st.last_error ? `<br><span style="color: var(--danger, #ef4444);">Son hata: ${escapeHtml(String(st.last_error))}</span>` : '');
+  if (!parts.length) {
+    body.innerHTML = '<tr><td colspan="5" style="color: var(--text-muted); font-size: 12px;">Henüz mühürlenen olay yok. Logstash http çıkışını bu sunucuya yönlendirin.</td></tr>';
+    return;
+  }
+  body.innerHTML = parts.map(p => {
+    const end = p.open_window_end ? new Date(p.open_window_end * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '-';
+    return `<tr><td style="font-family: monospace; font-size: 12.5px;">${escapeHtml(p.source)}</td>` +
+      `<td>${p.partition}</td><td style="font-family: monospace;">${fmt(p.last_seq)}</td>` +
+      `<td style="font-family: monospace;">${fmt(p.sealed_upto)}</td><td style="font-size: 12px;">${end}</td></tr>`;
+  }).join('');
 }
 
 function renderIntegrationsTable(integrations, isAdmin) {
@@ -3488,7 +3523,7 @@ function openAddIntegrationModal() {
   if (form) form.reset();
 
   const typeSelect = document.getElementById('addIngestType');
-  if (typeSelect) typeSelect.value = 'kafka';
+  if (typeSelect) typeSelect.value = 'logstash';
 
   const nameInput = document.getElementById('addIngestName');
   if (nameInput) nameInput.value = '';
@@ -3558,6 +3593,13 @@ async function handleAddIntegration(e) {
     payload.listener_port = parseInt(document.getElementById('addLogstashPort').value, 10) || 5044;
     payload.protocol = document.getElementById('addLogstashProtocol').value || 'HTTP_JSON';
     payload.endpoint_path = document.getElementById('addLogstashEndpoint').value.trim() || '/api/ingest/logstash';
+    let token = document.getElementById('addLogstashToken').value.trim();
+    if (!token) {
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+    payload.auth_token = token;
   }
 
   try {
@@ -3573,6 +3615,9 @@ async function handleAddIntegration(e) {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(`✓ "${name}" entegrasyonu başarıyla eklendi`, 'success');
+      if (payload.auth_token) {
+        window.prompt('Logstash http çıkışında kullanılacak token (bir daha gösterilmeyecek):', payload.auth_token);
+      }
       closeModal('modalAddIntegration');
       loadIngestionSettings();
     } else {
@@ -3630,6 +3675,10 @@ function openEditIntegrationModal(integrationId) {
     document.getElementById('editLogstashPort').value = item.listener_port || 5044;
     document.getElementById('editLogstashProtocol').value = item.protocol || 'HTTP_JSON';
     document.getElementById('editLogstashEndpoint').value = item.endpoint_path || '/api/ingest/logstash';
+    document.getElementById('editLogstashToken').value = '';
+    document.getElementById('editLogstashTokenHint').textContent = item.auth_token_set
+      ? 'Token tanımlı. Boş bırakırsanız mevcut token korunur.'
+      : 'Token tanımlı değil: dinleyici kimlik doğrulaması olmadan veri kabul ediyor!';
   }
 
   openModal('modalEditIntegration');
@@ -3670,6 +3719,8 @@ async function handleEditIntegration(e) {
     payload.listener_port = parseInt(document.getElementById('editLogstashPort').value, 10) || 5044;
     payload.protocol = document.getElementById('editLogstashProtocol').value;
     payload.endpoint_path = document.getElementById('editLogstashEndpoint').value.trim();
+    const newToken = document.getElementById('editLogstashToken').value.trim();
+    if (newToken) payload.auth_token = newToken;
   }
 
   try {

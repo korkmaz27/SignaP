@@ -32,6 +32,7 @@ from integrity_verifier.engine.ingestion_manager import IngestionManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
 from integrity_verifier.storage.local_store import LocalStore
+from integrity_verifier.sealer.live import LiveSealer
 
 
 def setup_sample_data(store: LocalStore, es: MockElasticsearchCluster, priv_key: str, pub_key: str, audit: AuditLogger):
@@ -237,7 +238,17 @@ def main():
     ntp_manager = NTPManager(ntp_dir)
 
     ingestion_dir = os.path.join(data_dir, "ingestion")
-    ingestion_manager = IngestionManager(ingestion_dir)
+    # Live sealing of events pushed by Logstash into the same local store the verifier reads.
+    live_sealer = LiveSealer(
+        store_dir=local_store_dir,
+        state_dir=os.path.join(data_dir, "live_sealer"),
+        priv_pem=priv_key,
+        pub_pem=pub_key,
+    )
+    live_sealer.start()
+    if live_sealer.replayed_on_start:
+        print(f"Canlı mühürleyici: WAL'dan {live_sealer.replayed_on_start} olay yeniden işlendi.")
+    ingestion_manager = IngestionManager(ingestion_dir, live_sealer=live_sealer)
 
     auth_manager = AuthManager(auth_dir, syslog_forwarder=syslog_forwarder)
     router = APIRouter(

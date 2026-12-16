@@ -748,6 +748,29 @@
         </div>
       </div>
 
+      <!-- Live sealing status -->
+      <div class="card" id="sealingStatusCard">
+        <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <span>Canlı Mühürleme Durumu (Logstash)</span>
+          <span id="sealingSummaryBadge" class="badge badge-neutral" style="font-size: 11.5px;">--</span>
+        </div>
+        <div id="sealingTotals" style="font-size: 12.5px; color: var(--text-secondary); margin-bottom: 10px;"></div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Kaynak (Data Stream)</th>
+                <th>Partition</th>
+                <th>Son Sıra No (seq)</th>
+                <th>Mühürlenen Son seq</th>
+                <th>Açık Pencere Kapanışı</th>
+              </tr>
+            </thead>
+            <tbody id="sealingPartitionsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Line-by-Line Integrations List Table Card -->
       <div class="card">
         <div class="card-title" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
@@ -1878,8 +1901,8 @@ and not user.name : _*</textarea>
           <div class="form-group">
             <label class="form-label" for="addIngestType">Entegrasyon Türü</label>
             <select id="addIngestType" class="form-select">
-              <option value="kafka" selected>⚡ Apache Kafka (Broker Dinleyicisi / Tüketici)</option>
-              <option value="logstash">📥 Logstash (HTTP / Syslog / TCP Dinleyicisi)</option>
+              <option value="kafka">⚡ Apache Kafka (tüketici henüz uygulanmadı)</option>
+              <option value="logstash" selected>📥 Logstash (HTTP / JSON – canlı mühürleme)</option>
             </select>
             <small style="color: var(--text-muted); font-size: 11px;">Kafka için SignaP broker listener'a bağlanır; Logstash için SignaP belirtilen portta dinleyici açar.</small>
           </div>
@@ -1954,14 +1977,19 @@ and not user.name : _*</textarea>
                 <label class="form-label" for="addLogstashProtocol">Protokol</label>
                 <select id="addLogstashProtocol" class="form-select">
                   <option value="HTTP_JSON" selected>HTTP / JSON (Logstash http output)</option>
-                  <option value="TCP_RAW">TCP (Raw Syslog / JSON Lines)</option>
-                  <option value="UDP_SYSLOG">UDP (RFC 5424 Syslog)</option>
+                  <option value="TCP_RAW" disabled>TCP (henüz desteklenmiyor)</option>
+                  <option value="UDP_SYSLOG" disabled>UDP (henüz desteklenmiyor)</option>
                 </select>
               </div>
               <div class="form-group">
                 <label class="form-label" for="addLogstashEndpoint">Endpoint / Yol</label>
                 <input type="text" id="addLogstashEndpoint" class="form-input" value="/api/ingest/logstash">
               </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="addLogstashToken">Erişim Token'ı</label>
+              <input type="text" id="addLogstashToken" class="form-input" autocomplete="off" placeholder="Boş bırakılırsa otomatik üretilir">
+              <small style="color: var(--text-muted); font-size: 11px;">Logstash http çıkışı bu token'ı <code>Authorization: Bearer ...</code> başlığında göndermelidir. Sadece kayıt anında gösterilir.</small>
             </div>
           </div>
 
@@ -2068,14 +2096,19 @@ and not user.name : _*</textarea>
                 <label class="form-label" for="editLogstashProtocol">Protokol</label>
                 <select id="editLogstashProtocol" class="form-select">
                   <option value="HTTP_JSON">HTTP / JSON</option>
-                  <option value="TCP_RAW">TCP</option>
-                  <option value="UDP_SYSLOG">UDP</option>
+                  <option value="TCP_RAW" disabled>TCP (henüz desteklenmiyor)</option>
+                  <option value="UDP_SYSLOG" disabled>UDP (henüz desteklenmiyor)</option>
                 </select>
               </div>
               <div class="form-group">
                 <label class="form-label" for="editLogstashEndpoint">Endpoint / Yol</label>
                 <input type="text" id="editLogstashEndpoint" class="form-input">
               </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editLogstashToken">Erişim Token'ı</label>
+              <input type="text" id="editLogstashToken" class="form-input" autocomplete="off" placeholder="Değiştirmek için yeni token girin">
+              <small id="editLogstashTokenHint" style="color: var(--text-muted); font-size: 11px;"></small>
             </div>
           </div>
 
