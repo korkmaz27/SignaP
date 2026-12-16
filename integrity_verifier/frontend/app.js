@@ -1269,6 +1269,29 @@ async function loadJobResults(jobId) {
   }
 }
 
+async function downloadWithAuth(url, fallbackName) {
+  try {
+    const res = await fetch(url, { headers: { 'Authorization': `Bearer ${state.token}` } });
+    if (!res.ok) {
+      let msg = `İndirme başarısız (HTTP ${res.status})`;
+      try { msg = (await res.json()).error || msg; } catch (_) {}
+      showToast(msg, 'error');
+      return;
+    }
+    const cd = res.headers.get('Content-Disposition') || '';
+    const m = /filename="?([^";]+)"?/.exec(cd);
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (m && m[1]) || fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  } catch (err) {
+    showToast('İndirme hatası: ' + err.message, 'error');
+  }
+}
+
 // The results API returns RangeVerificationResult.to_dict() (status, actual_verified_range,
 // corruption_count, windows[].groups[] ...). The dashboard was written for another shape
 // (overall_status, actual_aligned_range, corrupted_count, groups_breakdown ...); reading a
@@ -1448,8 +1471,12 @@ function renderResultsDashboard(jobId, res) {
   // Download links
   const pdfBtn = document.getElementById('btnDownloadPdf');
   const zipBtn = document.getElementById('btnDownloadZip');
+  // Plain links do not carry the Bearer token (it lives in localStorage), so the server
+  // answered 401. Download through fetch with the Authorization header instead.
   pdfBtn.href = `/api/verification/jobs/${jobId}/report.pdf`;
   zipBtn.href = `/api/verification/jobs/${jobId}/evidence_pack.zip`;
+  pdfBtn.onclick = (e) => { e.preventDefault(); downloadWithAuth(pdfBtn.href, `verification_report_${jobId}.pdf`); };
+  zipBtn.onclick = (e) => { e.preventDefault(); downloadWithAuth(zipBtn.href, `evidence_pack_${jobId}.zip`); };
 
   // Groups Breakdown Table
   const tbody = document.getElementById('groupsBreakdownTableBody');
