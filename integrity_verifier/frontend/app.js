@@ -1308,7 +1308,7 @@ function normalizeVerificationResult(res) {
   if (!res || res.groups_breakdown) return res;   // already in dashboard shape
   const windows = res.windows || [];
   const breakdown = [];
-  let verifiedEvents = 0, verifiedGroups = 0;
+  let totalEvents = 0, verifiedGroups = 0;
 
   windows.forEach(w => {
     const groups = w.groups || [];
@@ -1322,7 +1322,7 @@ function normalizeVerificationResult(res) {
     }
     groups.forEach(g => {
       const st = GROUP_STATUS_MAP[g.status] || g.status;
-      if (st === 'VERIFIED' || st === 'AUTHORIZED_ALTERATION') verifiedEvents += g.events || 0;
+      totalEvents += g.events || 0;   // all events read from ES, corrupted groups included
       if (st === 'VERIFIED') verifiedGroups += 1;
       breakdown.push({
         window_start: w.start_time, window_end: w.end_time, group_id: g.group_id,
@@ -1342,7 +1342,7 @@ function normalizeVerificationResult(res) {
     actual_aligned_range: res.actual_verified_range || res.actual_aligned_range || empty,
     corrupted_count: res.corruption_count || 0,
     authorized_alterations_count: res.authorized_alterations_count || 0,
-    total_events_verified: verifiedEvents,
+    total_events_verified: totalEvents,
     verified_groups_count: verifiedGroups,
     unsealed_windows_count: res.awaiting_seal_count || 0,
     expired_windows_count: res.expired_retention_count || 0,
@@ -1425,7 +1425,7 @@ function renderResultsDashboard(jobId, res) {
   if (res.corrupted_count > 0 || res.overall_status === 'CORRUPTION_DETECTED') {
     alarmBox.style.display = 'block';
     document.getElementById('alarmDetails').textContent =
-      `Toplam ${res.corrupted_count} grupta WORM kök hashi ile Elasticsearch verisi uyuşmadı! Sistemde tahrifat veya veri kaybı gerçekleşmiş olabilir.`;
+      `Toplam ${res.corrupted_count} bozulma: imzalı mühür (Merkle kök hash'i) ile Elasticsearch'teki veri uyuşmuyor ya da mühür kaydı eksik. Sistemde tahrifat veya veri kaybı gerçekleşmiş olabilir.`;
   } else {
     alarmBox.style.display = 'none';
   }

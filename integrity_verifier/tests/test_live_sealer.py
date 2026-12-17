@@ -223,3 +223,21 @@ class TestIntegrationLifecycle(unittest.TestCase):
         finally:
             for iid in list(mgr._servers):
                 mgr._stop_single_logstash_listener(iid)
+
+
+class TestMissingGroupRecord(TestLiveSealer):
+    def test_deleted_group_file_is_corruption(self):
+        s = self.sealer()
+        for i in range(3):
+            self.clock.t = T0 + 10 + i * 70   # > 60 s apart: one group per batch
+            self.push(s, make_events(0, i * 100, 100))
+        self.clock.t = T0 + 310
+        s.tick()
+        self.assertEqual(self.verify(end=T0 + 300).status, "DOĞRULANDI")
+        gdir = os.path.join(self.tmp, "store", "groups", SRC, "0")
+        files = sorted(os.listdir(gdir))
+        self.assertGreaterEqual(len(files), 2)
+        os.remove(os.path.join(gdir, files[1]))
+        res = self.verify(end=T0 + 300)
+        self.assertEqual(res.status, "BOZULMA TESPİT EDİLDİ")
+        self.assertTrue(any("mühür deposunda bulunamadı" in e for e in res.errors), res.errors)

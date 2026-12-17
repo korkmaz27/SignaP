@@ -439,6 +439,27 @@ class RangeVerificationEngine:
                             "sealed_events": matched_grp.event_count,
                         })
 
+            # Every group root recorded (and signed) in the window must have been checked.
+            # A group record missing from the local store would otherwise be skipped silently.
+            if win_status != "DOĞRULANAMADI (ERİŞİM HATASI)":
+                checked_roots = {g.group_merkle_root.lower() for g in matching_groups}
+                missing_roots = [r for r in w_rec.group_roots if r.lower() not in checked_roots]
+                for r in missing_roots:
+                    win_status = "BOZULMA TESPİT EDİLDİ"
+                    corruption_count += 1
+                    win_errors.append(
+                        f"Pencere {w_rec.window_id}: imzalı pencere kaydındaki grup (kök {r[:16]}...) "
+                        f"yerel mühür deposunda bulunamadı; bu grubun olayları doğrulanamadı!"
+                    )
+                    group_details.append({
+                        "group_id": "(mühür kaydı eksik)",
+                        "status": "BOZULMA TESPİT EDİLDİ",
+                        "events": 0,
+                        "es_root_hash": None,
+                        "sealed_root_hash": r,
+                        "sealed_events": None,
+                    })
+
             if win_errors:
                 all_errors.extend(win_errors)
 
