@@ -140,3 +140,51 @@ class TestEpochAggregator(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestShardTls(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        priv, pub = generate_keypair("ecdsa-secp256r1-sha256")
+        kd = os.path.join(self.tmp, "keys")
+        os.makedirs(kd)
+        for name, pem in (("platform_private.pem", priv), ("platform_public.pem", pub)):
+            with open(os.path.join(kd, name), "w") as f:
+                f.write(pem)
+        self.sup = ShardSupervisor(os.path.join(self.tmp, "store"), os.path.join(self.tmp, "sealer"),
+                                   os.path.join(kd, "platform_private.pem"), os.path.join(kd, "platform_public.pem"))
+        self.mgr = IngestionManager(os.path.join(self.tmp, "ing"), auto_start_logstash=True,
+                                    shard_supervisor=self.sup, demo_defaults=False)
+        self.mgr.delete_integration("logstash-primary", ["admin"])
+        self.port = free_port()
+        ok, err, self.item = self.mgr.add_integration(
+            {"type": "logstash", "name": "tls", "listener_port": self.port, "listener_host": "127.0.0.1",
+             "auth_token": "tok", "tls_enabled": True}, ["admin"])
+        self.assertTrue(ok, err)
+
+    def tearDown(self):
+        self.sup.stop_all()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_https_with_certificate_verification(self):
+        import ssl
+        crt = os.path.join(self.sup.tls_dir, "listener.crt")
+        ctx = ssl.create_default_context(cafile=crt)          # verifies chain and IP in subjectAltName
+        req = urllib.request.Request(f"https://127.0.0.1:{self.port}/api/ingest/logstash",
+                                     data=json.dumps(make_events(0, 0, 5)).encode(), method="POST",
+                                     headers={"Authorization": "Bearer tok"})
+        with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
+            self.assertEqual(json.loads(r.read())["accepted"], 5)
+        with self.assertRaises(Exception):                     # plain HTTP is not served
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=5)
+        status = self.mgr.get_status()
+        self.assertTrue(status["sealing"]["shards"][0]["tls"])
+        self.assertEqual(status["sealing"]["stats"]["accepted"], 5)
+        self.assertTrue(self.mgr.test_integration(self.item["id"]).get("success"))   # probe uses https
+        self.assertNotIn("kafka", [i["type"] for i in self.mgr.integrations])
+
+    def test_toggle_tls_off_restarts_plain_http(self):
+        ok, err, _ = self.mgr.update_integration(self.item["id"], {"tls_enabled": False}, ["admin"])
+        self.assertTrue(ok, err)
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=5) as r:
+            self.assertEqual(r.status, 200)

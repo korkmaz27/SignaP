@@ -1301,6 +1301,7 @@ and not user.name : _*</textarea>
             </div>
           </div>
 
+          <div id="kamuSmStampingInfo" style="margin-top: 15px; font-size: 12.5px; color: var(--text-secondary); border-top: 1px dashed var(--border-color); padding-top: 10px;"></div>
           <div id="kamuSmAlertBox" class="login-alert" style="display: none; margin-top: 15px;"></div>
 
           <div style="display: flex; gap: 12px; margin-top: 20px;">
@@ -1992,6 +1993,12 @@ and not user.name : _*</textarea>
               <input type="text" id="addLogstashToken" class="form-input" autocomplete="off" placeholder="Boş bırakılırsa otomatik üretilir">
               <small style="color: var(--text-muted); font-size: 11px;">Logstash http çıkışı bu token'ı <code>Authorization: Bearer ...</code> başlığında göndermelidir. Sadece kayıt anında gösterilir.</small>
             </div>
+            <div class="form-group">
+              <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" id="addLogstashTls" checked> TLS (HTTPS) ile dinle — önerilir
+              </label>
+              <small style="color: var(--text-muted); font-size: 11px;">Logstash, SignaP'ın dinleyici sertifikasını CA olarak kullanır (<a href="#" class="lnkDownloadListenerCert">sertifikayı indir</a>).</small>
+            </div>
           </div>
 
           <div style="margin-top: 14px; padding: 12px; background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: space-between;">
@@ -2110,6 +2117,12 @@ and not user.name : _*</textarea>
               <label class="form-label" for="editLogstashToken">Erişim Token'ı</label>
               <input type="text" id="editLogstashToken" class="form-input" autocomplete="off" placeholder="Değiştirmek için yeni token girin">
               <small id="editLogstashTokenHint" style="color: var(--text-muted); font-size: 11px;"></small>
+            </div>
+            <div class="form-group">
+              <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
+                <input type="checkbox" id="editLogstashTls"> TLS (HTTPS) ile dinle
+              </label>
+              <small style="color: var(--text-muted); font-size: 11px;">Değiştirirseniz Logstash çıkışındaki URL (http/https) da değişmelidir. <a href="#" class="lnkDownloadListenerCert">Sertifikayı indir</a></small>
             </div>
           </div>
 

@@ -19,7 +19,9 @@ import json
 import os
 import secrets
 import signal
+import socket
 import socketserver
+import ssl
 import subprocess
 import sys
 import threading
@@ -42,6 +44,57 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 128
+    tls_context: Optional[ssl.SSLContext] = None
+
+    def get_request(self):
+        sock, addr = self.socket.accept()
+        if self.tls_context is not None:
+            # Handshake happens in the handler thread on first read, so a slow or
+            # misbehaving client cannot block accept() for everyone else.
+            sock.settimeout(60)
+            sock = self.tls_context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock, addr
+
+
+def make_tls_context(cert_path: str, key_path: str) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert_path, key_path)
+    return ctx
+
+
+def local_addresses() -> List[str]:
+    ips = {"127.0.0.1"}
+    try:
+        out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout
+        ips.update(x for x in out.split() if ":" not in x)
+    except Exception:
+        pass
+    try:
+        ips.add(socket.gethostbyname(socket.gethostname()))
+    except OSError:
+        pass
+    return sorted(ips)
+
+
+def ensure_listener_certificate(tls_dir: str) -> (str, str):
+    """
+    Self-signed EC P-256 certificate for the Logstash listeners, with every local IPv4
+    address and the host name in subjectAltName (Logstash verifies the address it connects to).
+    Replace listener.crt / listener.key with a corporate certificate if required.
+    """
+    os.makedirs(tls_dir, exist_ok=True)
+    crt, key = os.path.join(tls_dir, "listener.crt"), os.path.join(tls_dir, "listener.key")
+    if os.path.exists(crt) and os.path.exists(key):
+        return crt, key
+    host = socket.gethostname()
+    san = ",".join([f"IP:{ip}" for ip in local_addresses()] + [f"DNS:{host}", "DNS:localhost"])
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-days", "825", "-subj", f"/CN={host}/O=SignaP Logstash listener",
+                    "-addext", f"subjectAltName={san}", "-keyout", key, "-out", crt],
+                   check=True, capture_output=True)
+    os.chmod(key, 0o600)
+    return crt, key
 
 
 class ShardHandler(http.server.BaseHTTPRequestHandler):
@@ -102,6 +155,8 @@ def shard_main(config_path: str) -> None:
     sealer = LiveSealer(cfg["store_dir"], cfg["state_dir"], priv, pub, config=sealer_cfg,
                         seal_epochs=False, owner_id=cfg["shard_id"], owners_dir=cfg["owners_dir"])
     server = _Server((cfg.get("host", "0.0.0.0"), int(cfg["port"])), ShardHandler)
+    if cfg.get("tls"):
+        server.tls_context = make_tls_context(cfg["tls_cert"], cfg["tls_key"])
     server.sealer = sealer
     server.token = cfg.get("token") or ""
     server.shard_id = cfg["shard_id"]
@@ -123,7 +178,7 @@ def shard_main(config_path: str) -> None:
                 return
 
     threading.Thread(target=_orphan_watch, daemon=True).start()
-    print(f"shard {cfg['shard_id']} pid={os.getpid()} port={cfg['port']} "
+    print(f"shard {cfg['shard_id']} pid={os.getpid()} port={cfg['port']} tls={bool(cfg.get('tls'))} "
           f"replayed={sealer.replayed_on_start}", flush=True)
     try:
         server.serve_forever(poll_interval=0.5)
@@ -147,6 +202,8 @@ class ShardSupervisor:
         self.group_max_events = group_max_events
         self._procs: Dict[str, subprocess.Popen] = {}
         self._ports: Dict[str, int] = {}
+        self._tls: Dict[str, bool] = {}
+        self.tls_dir = os.path.join(self.state_root, "tls")
         self._lock = threading.RLock()
         os.makedirs(self.owners_dir, exist_ok=True)
 
@@ -166,7 +223,13 @@ class ShardSupervisor:
             "priv_key_path": self.priv_key_path,
             "pub_key_path": self.pub_key_path,
             "group_max_events": self.group_max_events,
+            "tls": bool(integration.get("tls_enabled")),
         }
+        if cfg["tls"]:
+            try:
+                cfg["tls_cert"], cfg["tls_key"] = ensure_listener_certificate(self.tls_dir)
+            except Exception as exc:
+                return False, f"TLS sertifikası oluşturulamadı: {exc}"
         cfg_path = os.path.join(state_dir, "shard.json")
         fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -179,11 +242,13 @@ class ShardSupervisor:
         with self._lock:
             self._procs[iid] = proc
             self._ports[iid] = cfg["port"]
+            self._tls[iid] = cfg["tls"]
         for _ in range(100):  # wait until it listens (or dies)
             if proc.poll() is not None:
                 return False, f"Mühürleme süreci başlamadı (çıkış kodu {proc.returncode}), bkz. {state_dir}/shard.log"
             if self.status(iid, timeout=0.3).get("status") == "listening":
-                return True, f"Mühürleme süreci pid={proc.pid} port={cfg['port']}"
+                return True, (f"Mühürleme süreci pid={proc.pid} port={cfg['port']} "
+                              f"({'HTTPS/TLS' if cfg['tls'] else 'HTTP, şifresiz'})")
             time.sleep(0.1)
         return False, "Mühürleme süreci 10 sn içinde dinlemeye başlamadı"
 
@@ -191,6 +256,7 @@ class ShardSupervisor:
         with self._lock:
             proc = self._procs.pop(iid, None)
             self._ports.pop(iid, None)
+            self._tls.pop(iid, None)
         if proc and proc.poll() is None:
             proc.terminate()
             try:
@@ -224,8 +290,11 @@ class ShardSupervisor:
         port = self._ports.get(iid)
         if port is None:
             return {}
+        tls = self._tls.get(iid)
+        url = f"{'https' if tls else 'http'}://127.0.0.1:{port}/"
+        ctx = ssl._create_unverified_context() if tls else None   # local self-check only
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=timeout) as r:
+            with urllib.request.urlopen(url, timeout=timeout, context=ctx) as r:
                 return json.loads(r.read())
         except Exception as exc:
             return {"status": "unreachable", "error": str(exc)}
@@ -238,7 +307,7 @@ class ShardSupervisor:
             st = self.status(iid)
             sealing = st.get("sealing") or {}
             out["shards"].append({"id": iid, "port": self._ports.get(iid), "pid": st.get("pid"),
-                                  "status": st.get("status", "stopped")})
+                                  "tls": bool(self._tls.get(iid)), "status": st.get("status", "stopped")})
             for p in sealing.get("partitions", []):
                 out["partitions"].append(dict(p, shard=iid))
             for k in ("accepted", "duplicates", "gaps", "rejected", "batches"):
@@ -262,7 +331,15 @@ class EpochAggregator:
     """
 
     def __init__(self, store_dir: str, priv_pem: str, config: Optional[SealerConfig] = None,
-                 trust_provider=None, grace_seconds: float = 420.0, clock=time.time):
+                 trust_provider=None, grace_seconds: float = 420.0, clock=time.time,
+                 kamusm_manager=None, proxy_manager=None, kamusm_test_mode: bool = False,
+                 max_stamps_per_tick: int = 5):
+        # Kamu SM: every epoch sealed while Kamu SM is enabled gets a .zd timestamp file
+        # next to it (kamusm_manager.sign_epoch_file). Failures are retried on later ticks.
+        self.kamusm = kamusm_manager
+        self.proxy_manager = proxy_manager
+        self.kamusm_test_mode = kamusm_test_mode
+        self.max_stamps_per_tick = max_stamps_per_tick
         self.store = LocalStore(store_dir)
         self.config_manager = VersionedConfigManager(config or SealerConfig())
         self.em = EpochManager(self.store, priv_pem, self.config_manager, trust_provider, None)
@@ -272,6 +349,7 @@ class EpochAggregator:
         self._thread: Optional[threading.Thread] = None
         self.sealed = 0
         self.last_error: Optional[str] = None
+        self._stamp_state_file = os.path.join(self.store.base_dir, "kamusm_stamping.json")
 
     def _windows_in(self, start: float, end: float) -> List[str]:
         roots = []
@@ -297,6 +375,7 @@ class EpochAggregator:
         dur = cfg.epoch_duration_seconds
         now = self.clock()
         latest = self.store.get_latest_epoch()
+        self._ensure_stamp_cursor(latest)   # before sealing: epochs sealed from now on get stamped
         if latest is not None:
             idx = latest.epoch_index + 1
             start = datetime.strptime(latest.end_time, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
@@ -311,7 +390,70 @@ class EpochAggregator:
             self.em._seal_open_epoch()
             idx, start, n = idx + 1, start + dur, n + 1
         self.sealed += n
+        self.stamp_pending()
         return n
+
+    # ---------------------------------------------------------------- Kamu SM timestamps
+
+    def _load_stamp_state(self) -> Dict[str, Any]:
+        try:
+            with open(self._stamp_state_file, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _save_stamp_state(self, st: Dict[str, Any]) -> None:
+        tmp = self._stamp_state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, self._stamp_state_file)
+
+    def stamp_status(self) -> Dict[str, Any]:
+        st = self._load_stamp_state()
+        latest = self.store.get_latest_epoch()
+        cursor = st.get("next_index")
+        st["pending"] = (latest.epoch_index + 1 - cursor) if (latest and cursor is not None) else 0
+        st["enabled"] = bool(self.kamusm and self.kamusm.is_enabled())
+        st["test_mode"] = self.kamusm_test_mode
+        return st
+
+    def _ensure_stamp_cursor(self, latest) -> None:
+        if not (self.kamusm and self.kamusm.is_enabled()):
+            return
+        st = self._load_stamp_state()
+        if "next_index" not in st:
+            # Enabling Kamu SM does not stamp (and pay for) the whole history: start with the next epoch.
+            st["next_index"] = (latest.epoch_index + 1) if latest else 0
+            st["enabled_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self._save_stamp_state(st)
+
+    def stamp_pending(self) -> int:
+        """Timestamps epochs sealed since Kamu SM was enabled, oldest first; stops at the first failure."""
+        if not (self.kamusm and self.kamusm.is_enabled()):
+            return 0
+        latest = self.store.get_latest_epoch()
+        self._ensure_stamp_cursor(None if latest is None else latest)
+        st = self._load_stamp_state()
+        if latest is None:
+            return 0
+        done = 0
+        while st["next_index"] <= latest.epoch_index and done < self.max_stamps_per_tick:
+            path = self.store._get_epoch_path(f"epoch-{st['next_index']:08d}")
+            if os.path.exists(path) and not os.path.exists(path + ".zd"):
+                res = self.kamusm.sign_epoch_file(path, proxy_manager=self.proxy_manager,
+                                                  _mock_for_test=self.kamusm_test_mode)
+                if not res.get("success"):
+                    st["last_error"] = f"epoch-{st['next_index']:08d}: {res.get('error')}"
+                    st["last_error_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    self._save_stamp_state(st)
+                    return done
+                done += 1
+                st["last_stamped"] = f"epoch-{st['next_index']:08d}"
+                st["last_stamped_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                st["last_error"] = None
+            st["next_index"] += 1
+            self._save_stamp_state(st)
+        return done
 
     def start(self, interval: float = 30.0) -> None:
         def loop():

@@ -165,6 +165,8 @@ class RangeVerificationEngine:
         end_ts = aligned_end.timestamp()
 
         window_details: List[WindowVerificationDetail] = []
+        # roots of the sealed windows checked in this run (for the Kamu SM coverage check)
+        range_window_roots: List[str] = []
         corruption_count = 0
         access_error_count = 0
         awaiting_seal_count = 0
@@ -267,6 +269,7 @@ class RangeVerificationEngine:
 
             # If empty window
             if w_rec.status == "EMPTY" or w_rec.event_count == 0:
+                range_window_roots.append(w_rec.window_root)
                 window_details.append(WindowVerificationDetail(
                     window_id=w_rec.window_id,
                     source=source,
@@ -462,6 +465,7 @@ class RangeVerificationEngine:
 
             if win_errors:
                 all_errors.extend(win_errors)
+            range_window_roots.append(w_rec.window_root)
 
             window_details.append(WindowVerificationDetail(
                 window_id=w_rec.window_id,
@@ -497,30 +501,37 @@ class RangeVerificationEngine:
         kamusm_status = None
         kamusm_details = None
         if kamusm_enabled:
-            epochs = self.local_store.list_epochs()
-            if not epochs:
-                kamusm_status = "DAMGA BEKLİYOR"
-                kamusm_details = "Dönem (Epoch) henüz mühürlenme aşamasında, Kamu SM damgası bekleniyor."
+            # Only epochs overlapping the verified range, and every verified window must be
+            # covered by a timestamped epoch (an epoch's window_roots).
+            epochs = [ep for ep in self.local_store.list_epochs()
+                      if ep.start_time < actual_end_iso and ep.end_time > actual_start_iso]
+            covered_roots = set()
+            any_tampered = False
+            stamped, test_stamps = 0, 0
+            for ep in epochs:
+                ep_path = self.local_store._get_epoch_path(ep.epoch_id)
+                res = self.kamusm_manager.verify_epoch_file(ep_path)
+                if res.get("status") == "TAMPERED":
+                    any_tampered = True
+                    kamusm_details = f"{ep.epoch_id}: {res.get('details')}"
+                    break
+                if res.get("valid"):
+                    stamped += 1
+                    test_stamps += 1 if res.get("test_token") else 0
+                    covered_roots.update(ep.window_roots)
+            uncovered = [r for r in range_window_roots if r not in covered_roots]
+            if any_tampered:
+                kamusm_status = "BOZULMA TESPİT EDİLDİ"
+            elif range_window_roots and not uncovered:
+                kamusm_status = "DOĞRULANDI"
+                kamusm_details = (f"{len(range_window_roots)} pencerenin tamamı {stamped} Kamu SM zaman damgalı "
+                                  f"dönemde yer alıyor.")
+                if test_stamps:
+                    kamusm_details += f" UYARI: {test_stamps} damga TEST damgasıdır (gerçek Kamu SM değil)."
             else:
-                any_tampered = False
-                verified_count = 0
-                for ep in epochs:
-                    ep_path = self.local_store._get_epoch_path(ep.epoch_id)
-                    res = self.kamusm_manager.verify_epoch_file(ep_path)
-                    if res.get("status") == "TAMPERED":
-                        any_tampered = True
-                        kamusm_details = res.get("details")
-                        break
-                    elif res.get("valid"):
-                        verified_count += 1
-                if any_tampered:
-                    kamusm_status = "BOZULMA TESPİT EDİLDİ"
-                elif verified_count > 0:
-                    kamusm_status = "DOĞRULANDI"
-                    kamusm_details = f"TÜBİTAK Kamu SM Nitelikli Zaman Damgası GEÇERLİ ({verified_count} dönem mühürlü)"
-                else:
-                    kamusm_status = "DAMGA BEKLİYOR"
-                    kamusm_details = "Dönem henüz kapanmadı veya Kamu SM mührü oluşturulma sürecinde."
+                kamusm_status = "DAMGA BEKLİYOR"
+                kamusm_details = (f"{len(uncovered)}/{len(range_window_roots)} pencere henüz damgalı bir dönemde değil "
+                                  f"(dönem kapanmadı, damga alınamadı ya da damgalama sonradan açıldı).")
 
         return RangeVerificationResult(
             status=overall_status,

@@ -207,7 +207,7 @@ class IngestionManager:
     """
 
     def __init__(self, config_dir: str, auto_start_logstash: bool = True, live_sealer=None,
-                 shard_supervisor=None):
+                 shard_supervisor=None, demo_defaults: bool = True):
         # When a LiveSealer is given, Logstash listeners seal incoming events instead of only counting them.
         self.live_sealer = live_sealer
         # When a ShardSupervisor is given, every Logstash integration runs as its own sealing
@@ -262,6 +262,9 @@ class IngestionManager:
         self._servers: Dict[str, ThreadingHTTPServer] = {}
         self._threads: Dict[str, threading.Thread] = {}
 
+        if not demo_defaults and not os.path.exists(self.config_file):
+            # Production first start: no demo Kafka entry (there is no Kafka consumer).
+            self.integrations = [i for i in self.integrations if i.get("type") != "kafka"]
         self._load_config()
 
         if self.auto_start_logstash:
@@ -652,6 +655,7 @@ class IngestionManager:
             item["endpoint_path"] = str(data.get("endpoint_path", "/api/ingest/logstash")).strip()
             if str(data.get("auth_token") or "").strip():
                 item["auth_token"] = str(data["auth_token"]).strip()
+            item["tls_enabled"] = bool(data.get("tls_enabled", False))
             item["status"] = "LISTENING" if enabled else "DISABLED"
             item["status_detail"] = f"Port {item['listener_port']} üzerinde dinleniyor."
             item["latency_ms"] = 2.0
@@ -721,10 +725,14 @@ class IngestionManager:
                     target["auth_token"] = str(data["auth_token"]).strip()
                 if data.get("clear_auth_token"):
                     target.pop("auth_token", None)
+                tls_changed = False
+                if "tls_enabled" in data and bool(data["tls_enabled"]) != bool(target.get("tls_enabled")):
+                    target["tls_enabled"] = bool(data["tls_enabled"])
+                    tls_changed = True
 
                 if old_port != target.get("listener_port") or old_enabled != target.get("enabled"):
                     restart_needed = True
-                if self.shard_supervisor is not None and (data.get("auth_token") or data.get("clear_auth_token")):
+                if self.shard_supervisor is not None and (data.get("auth_token") or data.get("clear_auth_token") or tls_changed):
                     restart_needed = True
 
                 target["status"] = "LISTENING" if target["enabled"] else "DISABLED"
@@ -803,7 +811,7 @@ class IngestionManager:
         else:
             port = int(target.get("listener_port", 5044))
             path = target.get("endpoint_path", "/api/ingest/logstash")
-            res = self._probe_logstash_port(port, path)
+            res = self._probe_logstash_port(port, path, tls=bool(target.get("tls_enabled")))
             if res.get("success"):
                 with self._lock:
                     target["status"] = "LISTENING"
@@ -1045,12 +1053,15 @@ class IngestionManager:
                 except Exception:
                     pass
 
-    def _probe_logstash_port(self, port: int, path: str = "/api/ingest/logstash", timeout: float = 1.5) -> Dict[str, Any]:
-        probe_url = f"http://127.0.0.1:{port}{path}"
+    def _probe_logstash_port(self, port: int, path: str = "/api/ingest/logstash", timeout: float = 1.5,
+                             tls: bool = False) -> Dict[str, Any]:
+        probe_url = f"{'https' if tls else 'http'}://127.0.0.1:{port}{path}"
         t_start = time.time()
         try:
+            import ssl as _ssl
             req = urllib.request.Request(probe_url, headers={"User-Agent": "SignaP-Internal-Probe/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctx = _ssl._create_unverified_context() if tls else None   # local self-check only
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
                 data = resp.read().decode('utf-8', errors='ignore')
                 latency = round((time.time() - t_start) * 1000.0, 2)
 

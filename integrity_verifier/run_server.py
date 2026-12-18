@@ -23,7 +23,7 @@ from integrity_verifier.core.merkle import MerkleTree
 from integrity_verifier.core.models import (
     GroupRecord, WindowRecord, GENESIS_WINDOW_ROOT, compute_window_root
 )
-from integrity_verifier.engine.es_client import MockElasticsearchCluster
+from integrity_verifier.engine.es_client import MockElasticsearchCluster, UnconfiguredElasticsearchClient
 from integrity_verifier.engine.range_verifier import RangeVerificationEngine
 from integrity_verifier.reports.audit_logger import AuditLogger
 from integrity_verifier.reports.evidence_pack import EvidencePackBuilder
@@ -205,11 +205,18 @@ def main():
 
     # Storage and Engine
     store = LocalStore(local_store_dir)
-    es = MockElasticsearchCluster()
     audit = AuditLogger(audit_dir)
     builder = EvidencePackBuilder(priv_key, pub_key)
 
-    setup_sample_data(store, es, priv_key, pub_key, audit)
+    # Demo mode (SIGNAP_DEMO=1): in-memory Elasticsearch and sample seals for a quick look.
+    # Default (production): no sample data; until a real Elasticsearch connection is
+    # configured every verification fails with an access error instead of using fake data.
+    demo_mode = os.environ.get("SIGNAP_DEMO", "").strip().lower() in ("1", "true", "yes")
+    if demo_mode:
+        es = MockElasticsearchCluster()
+        setup_sample_data(store, es, priv_key, pub_key, audit)
+    else:
+        es = UnconfiguredElasticsearchClient()
 
     proxy_dir = os.path.join(data_dir, "proxy")
     proxy_manager = ProxyManager(proxy_dir)
@@ -252,9 +259,13 @@ def main():
         pub_key_path=os.path.join(keys_dir, "platform_public.pem"),
     )
     atexit.register(shard_supervisor.stop_all)
-    epoch_aggregator = EpochAggregator(local_store_dir, priv_key)
+    # SIGNAP_KAMUSM_TEST=1: lab only, writes clearly marked TEST timestamps instead of calling Kamu SM.
+    kamusm_test = os.environ.get("SIGNAP_KAMUSM_TEST", "").strip().lower() in ("1", "true", "yes")
+    epoch_aggregator = EpochAggregator(local_store_dir, priv_key, kamusm_manager=kamusm_manager,
+                                       proxy_manager=proxy_manager, kamusm_test_mode=kamusm_test)
     epoch_aggregator.start()
-    ingestion_manager = IngestionManager(ingestion_dir, shard_supervisor=shard_supervisor)
+    ingestion_manager = IngestionManager(ingestion_dir, shard_supervisor=shard_supervisor,
+                                         demo_defaults=demo_mode)
 
     auth_manager = AuthManager(auth_dir, syslog_forwarder=syslog_forwarder)
     router = APIRouter(
@@ -266,8 +277,12 @@ def main():
         ingestion_manager=ingestion_manager,
         es_client=es,
         proxy_manager=proxy_manager,
-        kamusm_manager=kamusm_manager
+        kamusm_manager=kamusm_manager,
+        demo_mode=demo_mode
     )
+    print(f"Elasticsearch istemcisi: {router.es_client_mode()}"
+          + (f" ({router.es_client_error})" if router.es_client_error else "")
+          + ("  [DEMO MODU]" if demo_mode else ""))
 
     port = 9443
     host = "0.0.0.0"

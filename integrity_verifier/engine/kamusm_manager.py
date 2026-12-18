@@ -354,7 +354,7 @@ class KamuSmManager:
                     content_hash = hashlib.sha256(ef.read()).hexdigest()
                 now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 mock_zd_payload = {
-                    "provider": "TÜBİTAK Kamu SM Zaman Damgası Sunucusu",
+                    "provider": "TEST - sahte zaman damgası (Kamu SM değil)",
                     "status": "GRANTED",
                     "hash_algorithm": self.config.get("hash_algo", "sha-256"),
                     "message_imprint": content_hash,
@@ -466,9 +466,10 @@ class KamuSmManager:
                         return {
                             "valid": True,
                             "status": "VERIFIED",
+                            "test_token": True,
                             "timestamp": data.get("timestamp"),
                             "provider": data.get("provider", "Kamu SM"),
-                            "details": "Kamu SM Nitelikli Zaman Damgası GEÇERLİ (TÜBİTAK UEKAE ESYA)"
+                            "details": "TEST zaman damgası geçerli (gerçek Kamu SM damgası DEĞİL; yalnızca test/lab)"
                         }
                     else:
                         return {

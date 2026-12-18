@@ -1269,6 +1269,13 @@ async function loadJobResults(jobId) {
   }
 }
 
+document.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('.lnkDownloadListenerCert');
+  if (!a) return;
+  e.preventDefault();
+  downloadWithAuth('/api/settings/ingestion/tls-certificate', 'signap-listener.crt');
+});
+
 async function downloadWithAuth(url, fallbackName) {
   try {
     const res = await fetch(url, { headers: { 'Authorization': `Bearer ${state.token}` } });
@@ -2591,6 +2598,20 @@ async function loadElasticsearchSettings() {
     const isEnabled = Boolean(data.enabled && hasEndpoint);
     if (chk) chk.checked = Boolean(data.enabled);
     updateEsStatusBadge(isEnabled, data.status, data.health);
+    // What verifications actually use right now (not just what is configured)
+    const badge = document.getElementById('esStatusBadge');
+    if (badge && data.active_client === 'unconfigured') {
+      badge.className = 'badge badge-danger';
+      badge.textContent = '🔴 Bağlantı yok: doğrulamalar ERİŞİM HATASI verir';
+      badge.title = data.active_client_error || '';
+    } else if (badge && data.active_client === 'demo-mock') {
+      badge.className = 'badge badge-warning';
+      badge.textContent = '🟡 DEMO: bellek içi örnek veri kullanılıyor';
+    } else if (badge && data.status === 'ERROR') {
+      badge.className = 'badge badge-danger';
+      badge.textContent = '🔴 Bağlantı hatası';
+      badge.title = data.last_error || '';
+    }
 
     if (document.getElementById('esEndpoint')) {
       document.getElementById('esEndpoint').value = data.endpoint || '';
@@ -3426,7 +3447,7 @@ function renderIntegrationsTable(integrations, isAdmin) {
           ${escapeHtml(item.listener_host || '0.0.0.0')}:${item.listener_port || 5044}
         </div>
         <div style="font-size: 11.5px; color: var(--text-secondary); margin-top: 2px;">
-          ${escapeHtml(item.protocol || 'HTTP_JSON')} &rarr; <code>${escapeHtml(item.endpoint_path || '/api/ingest/logstash')}</code>
+          ${item.tls_enabled ? '🔒 HTTPS' : '⚠️ HTTP (şifresiz)'} &rarr; <code>${escapeHtml(item.endpoint_path || '/api/ingest/logstash')}</code>
         </div>
       `;
     }
@@ -3606,6 +3627,7 @@ async function handleAddIntegration(e) {
       token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
     }
     payload.auth_token = token;
+    payload.tls_enabled = document.getElementById('addLogstashTls').checked;
   }
 
   try {
@@ -3682,6 +3704,7 @@ function openEditIntegrationModal(integrationId) {
     document.getElementById('editLogstashProtocol').value = item.protocol || 'HTTP_JSON';
     document.getElementById('editLogstashEndpoint').value = item.endpoint_path || '/api/ingest/logstash';
     document.getElementById('editLogstashToken').value = '';
+    document.getElementById('editLogstashTls').checked = Boolean(item.tls_enabled);
     document.getElementById('editLogstashTokenHint').textContent = item.auth_token_set
       ? 'Token tanımlı. Boş bırakırsanız mevcut token korunur.'
       : 'Token tanımlı değil: dinleyici kimlik doğrulaması olmadan veri kabul ediyor!';
@@ -3727,6 +3750,7 @@ async function handleEditIntegration(e) {
     payload.endpoint_path = document.getElementById('editLogstashEndpoint').value.trim();
     const newToken = document.getElementById('editLogstashToken').value.trim();
     if (newToken) payload.auth_token = newToken;
+    payload.tls_enabled = document.getElementById('editLogstashTls').checked;
   }
 
   try {
@@ -4175,6 +4199,20 @@ async function handleTestProxy() {
 // Kamu SM Qualified Timestamp Service Handlers
 // =============================================================================
 
+function renderEpochStamping(st, enabled) {
+  const box = document.getElementById('kamuSmStampingInfo');
+  if (!box) return;
+  if (!enabled) {
+    box.innerHTML = 'Dönem (epoch) mühürleri <strong>zaman damgası almıyor</strong>. Etkinleştirildiğinde, etkinleştirme anından sonra kapanan her saatlik dönem otomatik olarak damgalanır.';
+    return;
+  }
+  const parts = [`<strong>Dönem damgalama:</strong> etkin${st.enabled_at ? ' (' + escapeHtml(st.enabled_at) + ' itibarıyla)' : ''}`];
+  if (st.last_stamped) parts.push(`Son damgalanan: ${escapeHtml(st.last_stamped)} · ${escapeHtml(st.last_stamped_at || '')}`);
+  else parts.push('Henüz damgalanan dönem yok (ilk dönem saat sonunda kapanır).');
+  if (st.last_error) parts.push(`<span style="color: var(--danger, #ef4444);">Son hata: ${escapeHtml(st.last_error)} — sonraki denemede tekrar denenecek</span>`);
+  box.innerHTML = parts.join('<br>');
+}
+
 async function loadKamuSmSettings() {
   try {
     const res = await fetch('/api/settings/kamusm', {
@@ -4206,6 +4244,7 @@ async function loadKamuSmSettings() {
     if (jarPath && config.jar_path) jarPath.value = config.jar_path;
 
     updateKamuSmStatusBadge(config.enabled);
+    renderEpochStamping(data.epoch_stamping || {}, config.enabled);
     updateKamuSmTelemetry(data);
     updateKamuSmHeaderBadge(config.enabled, data.remaining_credit);
   } catch (err) {

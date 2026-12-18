@@ -40,7 +40,8 @@ class APIRouter:
         ingestion_manager: Optional[IngestionManager] = None,
         es_client: Optional[Any] = None,
         proxy_manager: Optional[ProxyManager] = None,
-        kamusm_manager: Optional[KamuSmManager] = None
+        kamusm_manager: Optional[KamuSmManager] = None,
+        demo_mode: Optional[bool] = None
     ):
         self.auth_manager = auth_manager
         self.job_manager = job_manager
@@ -51,6 +52,11 @@ class APIRouter:
         else:
             from integrity_verifier.engine.es_client import MockElasticsearchCluster
             self.es_client = MockElasticsearchCluster()
+        # Demo mode keeps the in-memory mock when no real Elasticsearch is configured.
+        # Otherwise (production) a missing/broken connection makes every verification fail.
+        from integrity_verifier.engine.es_client import MockElasticsearchCluster as _Mock
+        self.demo_mode = isinstance(self.es_client, _Mock) if demo_mode is None else bool(demo_mode)
+        self.es_client_error: Optional[str] = None
 
         if syslog_forwarder:
             self.syslog_forwarder = syslog_forwarder
@@ -100,17 +106,30 @@ class APIRouter:
         self.es_settings = self._load_elasticsearch_settings()
         self._sync_es_client_from_settings()
 
+    def _set_es_client(self, client) -> None:
+        self.es_client = client
+        if getattr(self.job_manager, "engine", None):
+            self.job_manager.engine.es_client = client
+
     def _sync_es_client_from_settings(self) -> None:
+        from integrity_verifier.engine.es_client import (
+            ElasticsearchClient, MockElasticsearchCluster, UnconfiguredElasticsearchClient)
         is_enabled = bool(self.es_settings.get("enabled", False))
         endpoint = str(self.es_settings.get("endpoint", "")).strip()
         if not (is_enabled and endpoint):
+            if self.demo_mode:
+                if not isinstance(self.es_client, MockElasticsearchCluster):
+                    self._set_es_client(MockElasticsearchCluster())
+                self.es_client_error = None
+            else:
+                self.es_client_error = "Elasticsearch bağlantısı etkin değil (Elasticsearch Entegrasyonu ayarı)."
+                self._set_es_client(UnconfiguredElasticsearchClient(self.es_client_error))
             return
         auth_type = self.es_settings.get("auth_type", "api_key")
         api_key = self.es_settings.get("api_key") if auth_type == "api_key" else None
         username = self.es_settings.get("username") if auth_type == "basic" else None
         password = self.es_settings.get("password") if auth_type == "basic" else None
         try:
-            from integrity_verifier.engine.es_client import ElasticsearchClient
             timeout = int(self.es_settings.get("timeout_seconds") or 10)
             ssl_verify = bool(self.es_settings.get("ssl_verify", True))
             new_client = ElasticsearchClient(
@@ -122,11 +141,20 @@ class APIRouter:
                 ssl_verify=ssl_verify,
                 proxy_manager=self.proxy_manager
             )
-            self.es_client = new_client
-            if getattr(self.job_manager, "engine", None):
-                self.job_manager.engine.es_client = new_client
-        except Exception:
-            pass
+            self._set_es_client(new_client)
+            self.es_client_error = None
+        except Exception as exc:
+            # Never fall back silently: verifications must fail while the client is broken.
+            self.es_client_error = f"Elasticsearch istemcisi oluşturulamadı: {exc}"
+            self._set_es_client(UnconfiguredElasticsearchClient(self.es_client_error))
+
+    def es_client_mode(self) -> str:
+        from integrity_verifier.engine.es_client import ElasticsearchClient, MockElasticsearchCluster
+        if isinstance(self.es_client, ElasticsearchClient):
+            return "elasticsearch"
+        if isinstance(self.es_client, MockElasticsearchCluster):
+            return "demo-mock"
+        return "unconfigured"
 
     def _load_s3_settings(self) -> Dict[str, Any]:
         defaults = {
@@ -366,6 +394,19 @@ class APIRouter:
             return self._handle_test_ntp(current_user, json_data)
 
         # Data Ingestion Settings (Kafka & Logstash)
+        if method == "GET" and path == "/api/settings/ingestion/tls-certificate":
+            # Public certificate of the Logstash listeners (CA for Logstash's http output); no secrets.
+            sup = getattr(self.ingestion_manager, "shard_supervisor", None)
+            crt = os.path.join(sup.tls_dir, "listener.crt") if sup else ""
+            if not crt or not os.path.exists(crt):
+                return 404, {"Content-Type": "application/json"}, json.dumps(
+                    {"error": "TLS sertifikası henüz yok: bir Logstash entegrasyonunda TLS'yi etkinleştirin."},
+                    ensure_ascii=False).encode("utf-8")
+            with open(crt, "rb") as f:
+                pem = f.read()
+            return 200, {"Content-Type": "application/x-pem-file",
+                         "Content-Disposition": 'attachment; filename="signap-listener.crt"'}, pem
+
         if method == "GET" and path == "/api/settings/ingestion":
             return self._handle_get_ingestion_settings()
 
@@ -830,6 +871,8 @@ class APIRouter:
 
     def _handle_get_elasticsearch_settings(self) -> Tuple[int, Dict[str, str], bytes]:
         res = self._masked_elasticsearch_settings()
+        res["active_client"] = self.es_client_mode()
+        res["active_client_error"] = self.es_client_error
         return 200, {"Content-Type": "application/json"}, json.dumps(res, ensure_ascii=False).encode("utf-8")
 
     def _handle_update_elasticsearch_settings(self, user: User, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
@@ -844,12 +887,24 @@ class APIRouter:
 
         is_enabled = bool(self.es_settings.get("enabled", True))
         self.es_settings["enabled"] = is_enabled
-        self.es_settings["status"] = "CONNECTED" if is_enabled else "DISABLED"
         self.es_settings["last_checked"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self._save_elasticsearch_settings()
         self._sync_es_client_from_settings()
+        # Status reflects a real connection test, not just the "enabled" switch.
+        if not is_enabled:
+            self.es_settings["status"] = "DISABLED"
+        else:
+            try:
+                probe = self.es_client.test_connection()
+            except Exception as exc:
+                probe = {"success": False, "error": str(exc)}
+            self.es_settings["status"] = "CONNECTED" if probe.get("success") else "ERROR"
+            self.es_settings["last_error"] = None if probe.get("success") else (probe.get("error") or probe.get("message"))
+        self._save_elasticsearch_settings()
 
-        return 200, {"Content-Type": "application/json"}, json.dumps(self._masked_elasticsearch_settings(), ensure_ascii=False).encode("utf-8")
+        res = self._masked_elasticsearch_settings()
+        res["active_client"] = self.es_client_mode()
+        res["active_client_error"] = self.es_client_error
+        return 200, {"Content-Type": "application/json"}, json.dumps(res, ensure_ascii=False).encode("utf-8")
 
     def _handle_test_elasticsearch(self, current_user: User, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
         denied = self._require_admin(current_user, "Yalnizca yoneticiler Elasticsearch baglantisini sinayabilir")
@@ -1192,7 +1247,19 @@ class APIRouter:
         resp["remaining_credit"] = cfg.get("last_known_credit")
         resp["credit"] = cfg.get("last_known_credit")
         resp["last_checked"] = cfg.get("last_credit_check")
+        resp["epoch_stamping"] = self._epoch_stamping_status()
         return 200, {"Content-Type": "application/json"}, json.dumps(resp, ensure_ascii=False).encode("utf-8")
+
+    def _epoch_stamping_status(self) -> Dict[str, Any]:
+        """Progress of the epoch aggregator's Kamu SM timestamping (written by EpochAggregator)."""
+        store = getattr(self.job_manager, "local_store", None)
+        if store is None:
+            return {}
+        try:
+            with open(os.path.join(store.base_dir, "kamusm_stamping.json"), "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
 
     def _handle_update_kamusm_settings(self, user: User, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
         if "admin" not in user.roles:

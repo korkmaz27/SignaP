@@ -110,6 +110,26 @@ class IElasticsearchClient:
         pass
 
 
+class UnconfiguredElasticsearchClient(IElasticsearchClient):
+    """
+    Used outside demo mode when no working Elasticsearch connection exists.
+    Every data access fails with ElasticsearchAccessException, so a verification
+    can never succeed against made-up data (fail closed).
+    """
+
+    def __init__(self, reason: str = "Elasticsearch bağlantısı yapılandırılmamış veya etkin değil."):
+        self.reason = reason
+
+    def _fail(self, *args, **kwargs):
+        raise ElasticsearchAccessException(self.reason)
+
+    open_pit = close_pit = search_events_with_pit = _fail
+    get_ilm_retention_days = count_out_of_scope_events = search_query = list_indices = _fail
+
+    def test_connection(self) -> Dict[str, Any]:
+        return {"success": False, "status": "ERROR", "error": self.reason}
+
+
 class MockElasticsearchCluster(IElasticsearchClient):
     """
     In-memory simulation of Elasticsearch 9.5 cluster.

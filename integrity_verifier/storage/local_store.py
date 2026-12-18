@@ -188,8 +188,13 @@ class LocalStore:
         return records
 
     def get_latest_epoch(self) -> Optional[EpochRecord]:
-        eps = self.list_epochs()
-        return eps[-1] if eps else None
+        # epoch-%08d.json sorts by index: read only the last file, not every epoch
+        names = sorted(fn for fn in os.listdir(self.epochs_dir)
+                       if fn.endswith(".json") and not fn.startswith(".tmp_"))
+        if not names:
+            return None
+        with open(os.path.join(self.epochs_dir, names[-1]), "r", encoding="utf-8") as f:
+            return EpochRecord.from_dict(json.load(f))
 
     # --------------------------------------------------------------------------
     # Authorized Alteration Operations
