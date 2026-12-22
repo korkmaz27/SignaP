@@ -5,9 +5,41 @@ Zero pip dependencies (built on Python's http.server).
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import json
+import socketserver
+import threading
 import urllib.parse
 from typing import Optional
 from integrity_verifier.api.router import APIRouter
+
+
+class _APIServer(socketserver.ThreadingMixIn, HTTPServer):
+    """
+    One thread per connection. The TLS handshake and reading the request happen in that thread with a timeout:
+    with a single thread one idle connection (browser preconnect, dropped VPN) blocked the whole UI and API.
+    """
+    daemon_threads = True
+    request_queue_size = 128
+    client_timeout = 60
+    tls_context = None
+
+    def __init__(self, *args, **kwargs):
+        # The router was written for one request at a time; only its execution is serialized, not the network.
+        self.router_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def get_request(self):
+        sock, addr = self.socket.accept()
+        sock.settimeout(self.client_timeout)
+        if self.tls_context is not None:
+            sock = self.tls_context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock, addr
+
+    def handle_error(self, request, client_address):
+        import ssl
+        import sys
+        if isinstance(sys.exc_info()[1], (TimeoutError, ConnectionError, ssl.SSLError)):
+            return  # client went away or never spoke TLS
+        super().handle_error(request, client_address)
 
 
 class APIHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -36,12 +68,13 @@ class APIHTTPRequestHandler(BaseHTTPRequestHandler):
         # Convert headers to lowercase dict
         headers_dict = {k.lower(): v for k, v in self.headers.items()}
 
-        status_code, resp_headers, resp_bytes = self.router.handle_request(
-            method=method,
-            path=path,
-            headers=headers_dict,
-            body=body
-        )
+        with self.server.router_lock:
+            status_code, resp_headers, resp_bytes = self.router.handle_request(
+                method=method,
+                path=path,
+                headers=headers_dict,
+                body=body
+            )
 
         self.send_response(status_code)
         for k, v in resp_headers.items():
@@ -73,12 +106,13 @@ class APIHTTPRequestHandler(BaseHTTPRequestHandler):
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
         headers_dict = {k.lower(): v for k, v in self.headers.items()}
-        status_code, resp_headers, resp_bytes = self.router.handle_request(
-            method="GET",
-            path=path,
-            headers=headers_dict,
-            body=None
-        )
+        with self.server.router_lock:
+            status_code, resp_headers, resp_bytes = self.router.handle_request(
+                method="GET",
+                path=path,
+                headers=headers_dict,
+                body=None
+            )
         self.send_response(status_code)
         for k, v in resp_headers.items():
             self.send_header(k, v)
@@ -97,10 +131,10 @@ def run_api_server(
     import os
     handler_class = APIHTTPRequestHandler
     handler_class.router = router
-    server = HTTPServer((host, port), handler_class)
+    server = _APIServer((host, port), handler_class)
     if ssl_cert and ssl_key and os.path.exists(ssl_cert) and os.path.exists(ssl_key):
         import ssl
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile=ssl_cert, keyfile=ssl_key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.tls_context = context
     return server
