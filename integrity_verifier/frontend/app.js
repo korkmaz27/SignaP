@@ -29,12 +29,91 @@ document.addEventListener('DOMContentLoaded', () => {
   setupEventListeners();
   setDefaultTimeRanges();
 
+  addPageRefreshButtons();
+  window.addEventListener('hashchange', () => {
+    const { view, job } = parseViewHash();
+    const active = document.querySelector('.view-section.active');
+    if (state.token && view && (!active || active.id !== view)) navigateTo(view, { job });
+  });
+
   if (state.token) {
     validateSession();
   } else {
     showLoginOverlay();
   }
 });
+
+// The current page lives in the URL (#jobsView, #jobsView/job=<id>), so a browser
+// reload or a bookmark opens the same page instead of the start page.
+function parseViewHash() {
+  const h = decodeURIComponent((location.hash || '').replace(/^#/, ''));
+  const [view, ...rest] = h.split('/');
+  const params = {};
+  rest.forEach(p => { const i = p.indexOf('='); if (i > 0) params[p.slice(0, i)] = p.slice(i + 1); });
+  const valid = view && document.getElementById(view) && document.getElementById(view).classList.contains('view-section');
+  return { view: valid ? view : null, job: params.job || null };
+}
+
+function setViewHash(viewId, job) {
+  const h = '#' + viewId + (job ? '/job=' + encodeURIComponent(job) : '');
+  if (location.hash !== h) history.replaceState(null, '', h);
+}
+
+function restoreViewFromHash() {
+  const { view, job } = parseViewHash();
+  navigateTo(view || 'rangeVerifyView', { job });
+}
+
+// "Yenile" button in every page header: reloads that page's data without a browser reload.
+function addPageRefreshButtons() {
+  document.querySelectorAll('.view-section > .page-header').forEach(header => {
+    if (header.querySelector('.btn-page-refresh')) return;
+    // pages that already have their own refresh button (e.g. audit log) keep only that one
+    if (Array.from(header.querySelectorAll('button')).some(b => /Yenile/i.test(b.textContent))) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-secondary btn-page-refresh';
+    btn.title = 'Bu sayfanın verilerini yenile';
+    btn.style.cssText = 'padding: 6px 12px; font-size: 12.5px; white-space: nowrap; flex-shrink: 0;';
+    btn.innerHTML = '⟳ Yenile';
+    btn.addEventListener('click', () => refreshCurrentView(btn));
+
+    const kids = Array.from(header.children);
+    const isFlex = getComputedStyle(header).display === 'flex';
+    if (isFlex && kids.length >= 2) {
+      const actions = kids[kids.length - 1];
+      const box = document.createElement('div');
+      box.style.cssText = 'display: flex; gap: 8px; align-items: center; flex-shrink: 0;';
+      header.insertBefore(box, actions);
+      box.appendChild(btn);
+      box.appendChild(actions);
+    } else {
+      const titleWrap = document.createElement('div');
+      titleWrap.style.cssText = 'flex: 1; min-width: 0;';
+      kids.forEach(k => titleWrap.appendChild(k));
+      header.style.display = 'flex';
+      header.style.justifyContent = 'space-between';
+      header.style.alignItems = 'flex-start';
+      header.style.gap = '12px';
+      header.appendChild(titleWrap);
+      header.appendChild(btn);
+    }
+  });
+}
+
+async function refreshCurrentView(btn) {
+  const active = document.querySelector('.view-section.active');
+  if (!active || !state.token) return;
+  if (btn) { btn.disabled = true; btn.innerHTML = '⟳ Yenileniyor...'; }
+  try {
+    const { job } = parseViewHash();
+    navigateTo(active.id, { job });
+    fetchGovernanceStatus();
+    showToast('Sayfa yenilendi', 'info');
+  } finally {
+    if (btn) setTimeout(() => { btn.disabled = false; btn.innerHTML = '⟳ Yenile'; }, 600);
+  }
+}
 
 function initTheme() {
   document.body.setAttribute('data-theme', state.theme);
@@ -513,7 +592,8 @@ function closeUserDropdown() {
   }
 }
 
-function navigateTo(viewId) {
+function navigateTo(viewId, opts = {}) {
+  setViewHash(viewId, viewId === 'jobsView' ? opts.job : null);
   // Update sidebar active status
   document.querySelectorAll('.sidebar-nav-item').forEach(item => {
     if (item.getAttribute('data-view') === viewId) {
@@ -536,8 +616,11 @@ function navigateTo(viewId) {
   // Lazy-load view data
   if (viewId === 'searchView') {
     loadElasticsearchIndices(false);
+  } else if (viewId === 'rangeVerifyView') {
+    loadVerifySources();
   } else if (viewId === 'jobsView') {
     loadJobsHistory();
+    if (opts.job) loadJobResults(opts.job);
   } else if (viewId === 'userSettingsView') {
     loadUsers();
   } else if (viewId === 'authSettingsView') {
@@ -574,7 +657,6 @@ function showLoginOverlay() {
 function hideLoginOverlay() {
   const overlay = document.getElementById('loginOverlay');
   if (overlay) overlay.style.display = 'none';
-  loadVerifySources();
 }
 
 // Fills the "Veri Akışı / Kaynak" list with the sources that actually have sealed
@@ -646,7 +728,7 @@ async function handleLogin(e) {
     updateUserUI();
     hideLoginOverlay();
     fetchGovernanceStatus();
-    navigateTo('rangeVerifyView');
+    restoreViewFromHash();
     showToast(`Hoş geldiniz, ${state.user.username}!`, 'success');
   } catch (err) {
     alertEl.textContent = 'Sunucuya bağlanılamadı: ' + err.message;
@@ -665,6 +747,7 @@ async function validateSession() {
       updateUserUI();
       hideLoginOverlay();
       fetchGovernanceStatus();
+      restoreViewFromHash();
     } else {
       logout();
     }
@@ -1256,6 +1339,7 @@ async function handleCancelActiveJob() {
 }
 
 async function loadJobResults(jobId) {
+  if (document.getElementById('jobsView').classList.contains('active')) setViewHash('jobsView', jobId);
   try {
     const res = await fetch(`/api/verification/jobs/${jobId}/results`, {
       headers: { 'Authorization': `Bearer ${state.token}` }
@@ -3620,13 +3704,6 @@ async function handleAddIntegration(e) {
     payload.listener_port = parseInt(document.getElementById('addLogstashPort').value, 10) || 5044;
     payload.protocol = document.getElementById('addLogstashProtocol').value || 'HTTP_JSON';
     payload.endpoint_path = document.getElementById('addLogstashEndpoint').value.trim() || '/api/ingest/logstash';
-    let token = document.getElementById('addLogstashToken').value.trim();
-    if (!token) {
-      const bytes = new Uint8Array(24);
-      crypto.getRandomValues(bytes);
-      token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-    }
-    payload.auth_token = token;
     payload.tls_enabled = document.getElementById('addLogstashTls').checked;
   }
 
@@ -3643,9 +3720,7 @@ async function handleAddIntegration(e) {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(`✓ "${name}" entegrasyonu başarıyla eklendi`, 'success');
-      if (payload.auth_token) {
-        window.prompt('Logstash http çıkışında kullanılacak token (bir daha gösterilmeyecek):', payload.auth_token);
-      }
+
       closeModal('modalAddIntegration');
       loadIngestionSettings();
     } else {
@@ -3703,11 +3778,7 @@ function openEditIntegrationModal(integrationId) {
     document.getElementById('editLogstashPort').value = item.listener_port || 5044;
     document.getElementById('editLogstashProtocol').value = item.protocol || 'HTTP_JSON';
     document.getElementById('editLogstashEndpoint').value = item.endpoint_path || '/api/ingest/logstash';
-    document.getElementById('editLogstashToken').value = '';
     document.getElementById('editLogstashTls').checked = Boolean(item.tls_enabled);
-    document.getElementById('editLogstashTokenHint').textContent = item.auth_token_set
-      ? 'Token tanımlı. Boş bırakırsanız mevcut token korunur.'
-      : 'Token tanımlı değil: dinleyici kimlik doğrulaması olmadan veri kabul ediyor!';
   }
 
   openModal('modalEditIntegration');
@@ -3748,8 +3819,6 @@ async function handleEditIntegration(e) {
     payload.listener_port = parseInt(document.getElementById('editLogstashPort').value, 10) || 5044;
     payload.protocol = document.getElementById('editLogstashProtocol').value;
     payload.endpoint_path = document.getElementById('editLogstashEndpoint').value.trim();
-    const newToken = document.getElementById('editLogstashToken').value.trim();
-    if (newToken) payload.auth_token = newToken;
     payload.tls_enabled = document.getElementById('editLogstashTls').checked;
   }
 

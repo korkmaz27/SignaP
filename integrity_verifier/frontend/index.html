@@ -7,6 +7,12 @@
   <link rel="stylesheet" href="/app.css">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="alternate icon" href="/favicon.ico">
+  <script>
+    // Avoid flashing the login panel on reload when a session token exists;
+    // it is shown again by app.js if the session turns out to be invalid.
+    try { if (localStorage.getItem('signap_token')) document.documentElement.classList.add('has-session'); } catch (e) {}
+  </script>
+  <style>html.has-session #loginOverlay { display: none; }</style>
 </head>
 <body>
 
@@ -1989,11 +1995,6 @@ and not user.name : _*</textarea>
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label" for="addLogstashToken">Erişim Token'ı</label>
-              <input type="text" id="addLogstashToken" class="form-input" autocomplete="off" placeholder="Boş bırakılırsa otomatik üretilir">
-              <small style="color: var(--text-muted); font-size: 11px;">Logstash http çıkışı bu token'ı <code>Authorization: Bearer ...</code> başlığında göndermelidir. Sadece kayıt anında gösterilir.</small>
-            </div>
-            <div class="form-group">
               <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
                 <input type="checkbox" id="addLogstashTls" checked> TLS (HTTPS) ile dinle — önerilir
               </label>
@@ -2112,11 +2113,6 @@ and not user.name : _*</textarea>
                 <label class="form-label" for="editLogstashEndpoint">Endpoint / Yol</label>
                 <input type="text" id="editLogstashEndpoint" class="form-input">
               </div>
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="editLogstashToken">Erişim Token'ı</label>
-              <input type="text" id="editLogstashToken" class="form-input" autocomplete="off" placeholder="Değiştirmek için yeni token girin">
-              <small id="editLogstashTokenHint" style="color: var(--text-muted); font-size: 11px;"></small>
             </div>
             <div class="form-group">
               <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
