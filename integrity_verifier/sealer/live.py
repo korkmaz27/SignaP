@@ -108,6 +108,9 @@ class LiveSealer:
         self.clock = clock
         self.tick_seconds = tick_seconds
         self.wal_compact_bytes = wal_compact_bytes
+        self._wal_compact_at = wal_compact_bytes   # next compaction size, see _compact_wal
+        self._state_saved_at = 0.0
+        self._state_mark: Any = None
 
         # seal_epochs=False: this sealer is one shard of several; epochs (cross-partition)
         # are sealed by a single EpochAggregator in the main process instead.
@@ -181,6 +184,14 @@ class LiveSealer:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.state_file)
+        self._state_saved_at = time.monotonic()
+        self._state_mark = self._progress_mark()
+
+    def _progress_mark(self) -> Tuple:
+        """Changes when something the WAL cannot rebuild has changed (sealed group/window/epoch, new partition)."""
+        svc = self.service
+        return (svc._sealed_groups_count, svc._sealed_windows_count, svc._sealed_epochs_count,
+                len(self._last_seq), len(svc.window_manager._open_windows))
 
     def _restore(self) -> None:
         wm = self.service.window_manager
@@ -243,7 +254,11 @@ class LiveSealer:
         self._save_state()
 
     def _compact_wal(self) -> None:
-        """Rewrites the WAL keeping only events of still-open groups."""
+        """
+        Rewrites the WAL keeping only events of still-open groups. The next compaction happens only after the
+        file has doubled: with many partitions or long events the open groups alone can exceed
+        wal_compact_bytes, and a fixed limit would rewrite the whole file on every batch.
+        """
         gm = self.service.group_manager
         fd, tmp = tempfile.mkstemp(dir=self.state_dir, prefix=".wal_", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -256,6 +271,7 @@ class LiveSealer:
                 f.write(json.dumps({"t": t, "e": by_ts[t]}, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
+            self._wal_compact_at = max(self.wal_compact_bytes, 2 * f.tell())
         old = getattr(self, "_wal", None)
         os.replace(tmp, self.wal_file)
         if old is not None:
@@ -351,8 +367,12 @@ class LiveSealer:
             self.stats["last_batch_at"] = ts
             if res["errors"]:
                 self.stats["last_error"] = res["errors"][0]
-            self._save_state()
-            if os.path.getsize(self.wal_file) > self.wal_compact_bytes:
+            # Accepted events are already durable in the WAL; the state file is needed only when a group,
+            # window or partition changed (plus every few seconds for the counters).
+            if self._progress_mark() != self._state_mark or time.monotonic() - self._state_saved_at > 5:
+                self._save_state()
+            if self._wal.tell() > self._wal_compact_at:
+                self._save_state()   # sealed positions must be on disk before their events leave the WAL
                 self._compact_wal()
         return res
 
@@ -399,6 +419,7 @@ class LiveSealer:
             self._timer.join(timeout=5)
         with self._lock:
             try:
+                self._save_state()
                 self._wal.close()
             except Exception:
                 pass
