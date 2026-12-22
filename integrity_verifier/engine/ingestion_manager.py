@@ -20,6 +20,8 @@ import time
 import urllib.request
 from typing import Dict, Any, List, Optional, Tuple
 
+from integrity_verifier.engine import listener_auth
+
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
@@ -40,12 +42,9 @@ class LogstashHTTPHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _authorized(self, integration: Optional[Dict[str, Any]]) -> bool:
-        token = (integration or {}).get("auth_token")
-        if not token:
-            return True
-        auth = self.headers.get('Authorization', '')
-        given = auth[7:] if auth.startswith('Bearer ') else self.headers.get('X-SignaP-Token', '')
-        return secrets.compare_digest(str(given), str(token))
+        it = integration or {}
+        return listener_auth.token_ok(self.headers, it.get("auth_token") or "",
+                                      it.get("auth_token_prev") or "", it.get("auth_token_prev_until") or 0)
 
     @staticmethod
     def _parse_events(body: bytes) -> List[Any]:
@@ -262,10 +261,16 @@ class IngestionManager:
         self._servers: Dict[str, ThreadingHTTPServer] = {}
         self._threads: Dict[str, threading.Thread] = {}
 
-        if not demo_defaults and not os.path.exists(self.config_file):
-            # Production first start: no demo Kafka entry (there is no Kafka consumer).
+        first_start = not demo_defaults and not os.path.exists(self.config_file)
+        if first_start:
+            # Production first start: no demo Kafka entry (there is no Kafka consumer) and no open listener.
             self.integrations = [i for i in self.integrations if i.get("type") != "kafka"]
+            for it in self.integrations:
+                it["auth_token"] = listener_auth.generate_token()
+                it["auth_token_created"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         self._load_config()
+        if first_start:
+            self._save_config()
 
         if self.auto_start_logstash:
             self._start_all_logstash_listeners()
@@ -576,10 +581,7 @@ class IngestionManager:
             k_status = k.get("status", "CONNECTED") if k.get("enabled", True) else "DISABLED"
             ls_status = ls.get("status", "LISTENING") if ls.get("enabled", True) else "DISABLED"
 
-            for it in computed_items:
-                if it.get("auth_token"):
-                    it["auth_token"] = None
-                    it["auth_token_set"] = True
+            computed_items = [listener_auth.public_view(it) for it in computed_items]
             return {
                 "integrations": computed_items,
                 "sealing": self.get_sealing_status(),
@@ -653,8 +655,9 @@ class IngestionManager:
             item["listener_port"] = int(data.get("listener_port", 5044))
             item["protocol"] = str(data.get("protocol", "HTTP_JSON")).strip()
             item["endpoint_path"] = str(data.get("endpoint_path", "/api/ingest/logstash")).strip()
-            if str(data.get("auth_token") or "").strip():
-                item["auth_token"] = str(data["auth_token"]).strip()
+            # A new listener never starts without a token: anyone reaching the port could get forged events sealed.
+            item["auth_token"] = str(data.get("auth_token") or "").strip() or listener_auth.generate_token()
+            item["auth_token_created"] = now_str
             item["tls_enabled"] = bool(data.get("tls_enabled", False))
             item["status"] = "LISTENING" if enabled else "DISABLED"
             item["status_detail"] = f"Port {item['listener_port']} üzerinde dinleniyor."
@@ -747,6 +750,59 @@ class IngestionManager:
 
         return True, None, target
 
+    def get_token(self, integration_id: str, user_roles: List[str]) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """Access token of a Logstash listener (admin only)."""
+        if "admin" not in user_roles:
+            return False, "Yetkisiz işlem: Erişim token'ını sadece sistem yöneticileri (admin) görebilir.", None
+        with self._lock:
+            target = next((i for i in self.integrations if i["id"] == integration_id), None)
+            if not target or target.get("type") != "logstash":
+                return False, f"Logstash entegrasyonu bulunamadı: {integration_id}", None
+            prev_until = float(target.get("auth_token_prev_until") or 0)
+            grace = bool(target.get("auth_token_prev")) and prev_until > time.time()
+            return True, None, {
+                "id": integration_id, "name": target.get("name"), "token": target.get("auth_token") or "",
+                "created": target.get("auth_token_created"),
+                "listener_port": target.get("listener_port"), "endpoint_path": target.get("endpoint_path"),
+                "tls_enabled": bool(target.get("tls_enabled")),
+                "previous_valid_until": (datetime.fromtimestamp(prev_until, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                                         if grace else None),
+            }
+
+    def rotate_token(self, integration_id: str, user_roles: List[str], token: str = "",
+                     revoke_previous: bool = False) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """
+        Sets a new token (generated unless given). The old one stays valid for GRACE_SECONDS so Logstash nodes
+        can be switched one by one; revoke_previous ends it immediately (leaked token).
+        """
+        if "admin" not in user_roles:
+            return False, "Yetkisiz işlem: Erişim token'ını sadece sistem yöneticileri (admin) değiştirebilir.", None
+        token = (token or "").strip()
+        if token:
+            err = listener_auth.validate_token(token)
+            if err:
+                return False, err, None
+        with self._lock:
+            target = next((i for i in self.integrations if i["id"] == integration_id), None)
+            if not target or target.get("type") != "logstash":
+                return False, f"Logstash entegrasyonu bulunamadı: {integration_id}", None
+            old = target.get("auth_token") or ""
+            new = token or listener_auth.generate_token()
+            if revoke_previous or not old:
+                target.pop("auth_token_prev", None)
+                target.pop("auth_token_prev_until", None)
+            elif old != new:
+                target["auth_token_prev"] = old
+                target["auth_token_prev_until"] = time.time() + listener_auth.GRACE_SECONDS
+            target["auth_token"] = new
+            target["auth_token_created"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            self._save_config()
+        if self.shard_supervisor is not None and self.auto_start_logstash and target.get("enabled"):
+            ok, msg = self._start_single_logstash_listener(target)
+            if not ok:
+                return False, f"Token kaydedildi ancak dinleyici başlatılamadı: {msg}", None
+        return self.get_token(integration_id, user_roles)
+
     def delete_integration(self, integration_id: str, user_roles: List[str]) -> Tuple[bool, Optional[str]]:
         if "admin" not in user_roles:
             return False, "Yetkisiz işlem: Veri entegrasyonu ayarlarını sadece sistem yöneticileri (admin) değiştirebilir."
@@ -829,7 +885,15 @@ class IngestionManager:
         with self._lock:
             # Full integrations array update
             if "integrations" in data and isinstance(data["integrations"], list):
-                self.integrations = data["integrations"]
+                # Status lists carry no tokens: keep the stored ones when such a list is written back.
+                stored = {i["id"]: i for i in self.integrations}
+                self.integrations = [dict(i) for i in data["integrations"]]
+                for it in self.integrations:
+                    it.pop("auth_token_set", None)
+                    if not it.get("auth_token"):
+                        it.pop("auth_token", None)
+                        old = stored.get(it.get("id"), {})
+                        it.update({k: old[k] for k in listener_auth.TOKEN_KEYS if old.get(k)})
 
             # Legacy kafka dictionary update
             if "kafka" in data and isinstance(data["kafka"], dict):

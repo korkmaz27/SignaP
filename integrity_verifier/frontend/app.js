@@ -3566,6 +3566,11 @@ function renderIntegrationsTable(integrations, isAdmin) {
       <small style="color: var(--text-muted); font-size: 11px; margin-left: 2px;">olay</small>
     `;
 
+    const tokenHtml = isKafka ? '' : `
+      <div style="font-size: 11.5px; color: var(--text-secondary); margin-top: 2px;">
+        ${item.auth_token_set ? '🔑 Token ile korumalı' : "⚠️ Token yok: porta erişen herkes veri gönderebilir"}
+      </div>`;
+
     // Action buttons (Edit, Test, Delete)
     const adminDisabledAttr = !isAdmin ? 'disabled' : '';
     const adminDisabledTitle = !isAdmin ? 'title="Yalnızca admin rolü değiştirebilir"' : '';
@@ -3578,6 +3583,9 @@ function renderIntegrationsTable(integrations, isAdmin) {
         <button type="button" class="btn btn-secondary" style="padding: 3px 9px; font-size: 11.5px;" onclick="testSingleIntegration('${item.id}')" title="Bağlantıyı / Dinleyiciyi Sına">
           🔌 Sına
         </button>
+        ${isKafka ? '' : `<button type="button" class="btn btn-secondary" style="padding: 3px 9px; font-size: 11.5px;" onclick="openTokenModal('${item.id}')" ${adminDisabledAttr} ${!isAdmin ? 'title="Yalnızca admin rolü görebilir"' : 'title="Erişim token\'ını göster / yenile"'}>
+          🔑 Token
+        </button>`}
         <button type="button" class="btn btn-danger" style="padding: 3px 8px; font-size: 11.5px;" onclick="openDeleteIntegrationModal('${item.id}')" ${adminDisabledAttr} ${adminDisabledTitle}>
           🗑️ Sil
         </button>
@@ -3600,7 +3608,7 @@ function renderIntegrationsTable(integrations, isAdmin) {
         <div style="font-weight: 600; font-size: 13.5px; margin-top: 3px;">${escapeHtml(item.name || '')}</div>
         <small style="color: var(--text-muted); font-size: 10.5px; font-family: monospace;">ID: ${escapeHtml(item.id)}</small>
       </td>
-      <td>${connInfoHtml}</td>
+      <td>${connInfoHtml}${tokenHtml}</td>
       <td>${healthHtml}</td>
       <td>${lastEventHtml}</td>
       <td>${eventsCountHtml}</td>
@@ -3722,12 +3730,114 @@ async function handleAddIntegration(e) {
       showToast(`✓ "${name}" entegrasyonu başarıyla eklendi`, 'success');
 
       closeModal('modalAddIntegration');
-      loadIngestionSettings();
+      await loadIngestionSettings();
+      if (type === 'logstash' && data.integration) openTokenModal(data.integration.id);
     } else {
       showToast(data.error || 'Entegrasyon eklenemedi', 'error');
     }
   } catch (err) {
     showToast('Hata: ' + err.message, 'error');
+  }
+}
+
+// --- Logstash listener access token (admin only, every view is written to the audit log) ---
+
+async function requestListenerToken(id, body) {
+  const res = await fetch(`/api/settings/ingestion/integrations/${encodeURIComponent(id)}/token`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || 'Token alınamadı');
+  return data;
+}
+
+function showListenerToken(d) {
+  document.getElementById('tokenIntegrationId').value = d.id;
+  document.getElementById('tokenIntegrationName').textContent = `${d.name || d.id} (port ${d.listener_port})`;
+  const input = document.getElementById('tokenValue');
+  input.type = 'password';
+  input.value = d.token;
+  input.placeholder = d.token ? '' : 'Token tanımlı değil';
+  document.getElementById('btnTokenReveal').textContent = '👁 Göster';
+  document.getElementById('btnTokenReveal').disabled = !d.token;
+  document.getElementById('btnTokenCopy').disabled = !d.token;
+  document.getElementById('btnTokenRotate').textContent = d.token ? '🔄 Token\'ı Yenile' : '🔑 Token Oluştur';
+  document.getElementById('tokenRevokeRow').style.display = d.token ? 'flex' : 'none';
+  document.getElementById('tokenRevokePrevious').checked = false;
+  document.getElementById('tokenCustomValue').value = '';
+  const info = [];
+  if (!d.token) info.push('⚠️ Bu dinleyici kimlik kontrolü yapmıyor. Token oluşturduğunuz anda token göndermeyen Logstash\'ler reddedilir (HTTP 401).');
+  if (d.created) info.push(`Oluşturulma: ${d.created}`);
+  if (d.previous_valid_until) info.push(`Önceki token ${d.previous_valid_until} saatine kadar geçerli; bu süre içinde Logstash'leri yeni token'a geçirin.`);
+  if (!d.tls_enabled) info.push('⚠️ TLS kapalı: token ağda açık metin olarak gider. TLS\'yi açmanız önerilir.');
+  document.getElementById('tokenInfo').textContent = info.join('\n');
+  const scheme = d.tls_enabled ? 'https' : 'http';
+  document.getElementById('tokenLogstashExample').textContent =
+    `url => "${scheme}://${location.hostname}:${d.listener_port}${d.endpoint_path || '/api/ingest/logstash'}"\n` +
+    '# değeri keystore\'a koyun: bin/logstash-keystore add SIGNAP_TOKEN\n' +
+    'headers => { "Authorization" => "Bearer ${SIGNAP_TOKEN}" }\n' +
+    '# 401 de yeniden denensin: token değişirken olay kaybolmasın\n' +
+    'retryable_codes => [401, 429, 500, 502, 503, 504]';
+}
+
+async function openTokenModal(integrationId) {
+  try {
+    showListenerToken(await requestListenerToken(integrationId));
+    openModal('modalListenerToken');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function closeTokenModal() {
+  document.getElementById('tokenValue').value = '';
+  closeModal('modalListenerToken');
+}
+
+function toggleTokenVisibility() {
+  const input = document.getElementById('tokenValue');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  document.getElementById('btnTokenReveal').textContent = show ? '🙈 Gizle' : '👁 Göster';
+}
+
+async function copyListenerToken() {
+  const input = document.getElementById('tokenValue');
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(input.value);
+    ok = true;
+  } catch (e) {   // navigator.clipboard only exists on HTTPS pages
+    const type = input.type;
+    input.type = 'text';
+    input.select();
+    ok = document.execCommand('copy');
+    input.type = type;
+  }
+  showToast(ok ? 'Token panoya kopyalandı' : 'Kopyalanamadı: "Göster" ile açıp elle kopyalayın', ok ? 'success' : 'error');
+}
+
+async function rotateListenerToken() {
+  const id = document.getElementById('tokenIntegrationId').value;
+  const hadToken = Boolean(document.getElementById('tokenValue').value);
+  const revoke = document.getElementById('tokenRevokePrevious').checked;
+  const msg = !hadToken
+    ? 'Token oluşturulsun mu? Token göndermeyen Logstash\'ler hemen reddedilmeye başlar.'
+    : revoke
+      ? 'Token yenilensin ve eski token HEMEN geçersiz olsun mu? Logstash\'ler yeni token\'ı alana kadar reddedilir.'
+      : 'Token yenilensin mi? Eski token 24 saat daha geçerli kalır.';
+  if (!confirm(msg)) return;
+  try {
+    showListenerToken(await requestListenerToken(id, {
+      token: document.getElementById('tokenCustomValue').value.trim(),
+      revoke_previous: revoke
+    }));
+    showToast('✓ Token kaydedildi', 'success');
+    loadIngestionSettings();
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
@@ -3974,13 +4084,17 @@ async function loadAuditLogs() {
         typeBadge = '<span class="badge badge-warning">İptal Edildi</span>';
       } else if (entry.event_type === 'AUTHORIZED_ALTERATION_RECORDED') {
         typeBadge = '<span class="badge badge-info">Yetkili Değişiklik</span>';
+      } else if (entry.event_type === 'LISTENER_TOKEN_VIEWED') {
+        typeBadge = '<span class="badge badge-neutral">Token Görüntülendi</span>';
+      } else if (entry.event_type === 'LISTENER_TOKEN_ROTATED') {
+        typeBadge = '<span class="badge badge-warning">Token Yenilendi</span>';
       } else {
         typeBadge = `<span class="badge badge-neutral">${entry.event_type}</span>`;
       }
 
       const scopeText = entry.source ?
         `${entry.source} (p${entry.partition || 0})` :
-        (entry.group_id ? `Grup: ${entry.group_id}` : '-');
+        (entry.group_id ? `Grup: ${entry.group_id}` : escapeHtml(entry.integration_name || '-'));
 
       const artifactsText = (entry.downloaded_artifacts || []).join(', ') || '-';
 

@@ -101,6 +101,20 @@ class AuditLogger:
         self._append_entry(entry)
         return entry
 
+    def log_listener_token(self, event_type: str, username: str, integration_id: str,
+                           name: Optional[str], result: str) -> Dict[str, Any]:
+        """Who viewed or renewed a Logstash listener token (never the token itself)."""
+        entry = {
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "event_type": event_type,
+            "username": username,
+            "integration_id": integration_id,
+            "integration_name": name or integration_id,
+            "result_status": result
+        }
+        self._append_entry(entry)
+        return entry
+
     def list_entries(self) -> List[Dict[str, Any]]:
         if not os.path.exists(self.log_file):
             return []

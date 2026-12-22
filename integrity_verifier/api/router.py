@@ -24,6 +24,7 @@ from integrity_verifier.api.auth import AuthManager, User
 from integrity_verifier.api.job_manager import JobManager
 from integrity_verifier.reports.syslog_forwarder import SyslogForwarder
 from integrity_verifier.reports.ntp_client import NTPManager
+from integrity_verifier.engine import listener_auth
 from integrity_verifier.engine.ingestion_manager import IngestionManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
@@ -416,6 +417,10 @@ class APIRouter:
         # Multi-Integration Management Routes
         if method == "POST" and path == "/api/settings/ingestion/integrations":
             return self._handle_add_ingestion_integration(current_user, json_data)
+
+        if method in ("GET", "POST") and path.startswith("/api/settings/ingestion/integrations/") and path.endswith("/token"):
+            integration_id = path[len("/api/settings/ingestion/integrations/"): -len("/token")]
+            return self._handle_ingestion_token(current_user, method, integration_id, json_data)
 
         if (method in ["PUT", "POST"]) and path.startswith("/api/settings/ingestion/integrations/") and not path.endswith("/test") and not path.endswith("/toggle"):
             integration_id = path[len("/api/settings/ingestion/integrations/"):]
@@ -1168,7 +1173,7 @@ class APIRouter:
         if not ok:
             status_code = 403 if "Yetkisiz" in (err or "") else 400
             return status_code, {"Content-Type": "application/json"}, json.dumps({"error": err or "Entegrasyon eklenemedi"}, ensure_ascii=False).encode("utf-8")
-        return 201, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": item}, ensure_ascii=False).encode("utf-8")
+        return 201, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": listener_auth.public_view(item)}, ensure_ascii=False).encode("utf-8")
 
     def _handle_update_ingestion_integration(self, user: User, integration_id: str, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
         if not self.ingestion_manager:
@@ -1177,7 +1182,7 @@ class APIRouter:
         if not ok:
             status_code = 403 if "Yetkisiz" in (err or "") else 400
             return status_code, {"Content-Type": "application/json"}, json.dumps({"error": err or "Entegrasyon guncellenemedi"}, ensure_ascii=False).encode("utf-8")
-        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": item}, ensure_ascii=False).encode("utf-8")
+        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": listener_auth.public_view(item)}, ensure_ascii=False).encode("utf-8")
 
     def _handle_delete_ingestion_integration(self, user: User, integration_id: str) -> Tuple[int, Dict[str, str], bytes]:
         if not self.ingestion_manager:
@@ -1196,7 +1201,29 @@ class APIRouter:
         if not ok:
             status_code = 403 if "Yetkisiz" in (err or "") else 400
             return status_code, {"Content-Type": "application/json"}, json.dumps({"error": err or "Durum degistirilemedi"}, ensure_ascii=False).encode("utf-8")
-        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": item}, ensure_ascii=False).encode("utf-8")
+        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": listener_auth.public_view(item)}, ensure_ascii=False).encode("utf-8")
+
+    def _handle_ingestion_token(self, user: User, method: str, integration_id: str,
+                                data: Optional[Dict[str, Any]]) -> Tuple[int, Dict[str, str], bytes]:
+        """GET shows, POST renews the access token of a Logstash listener. Both are admin-only and audited."""
+        headers = {"Content-Type": "application/json", "Cache-Control": "no-store"}
+        data = data or {}
+        if method == "GET":
+            event = "LISTENER_TOKEN_VIEWED"
+            ok, err, info = self.ingestion_manager.get_token(integration_id, user.roles)
+        else:
+            event = "LISTENER_TOKEN_ROTATED"
+            ok, err, info = self.ingestion_manager.rotate_token(
+                integration_id, user.roles, token=str(data.get("token") or ""),
+                revoke_previous=bool(data.get("revoke_previous")))
+        audit = getattr(self.job_manager, "audit_logger", None)
+        if audit is not None:
+            audit.log_listener_token(event, user.username, integration_id, (info or {}).get("name"),
+                                     "OK" if ok else "REDDEDİLDİ")
+        if not ok:
+            code = 403 if "Yetkisiz" in (err or "") else (404 if "bulunamadı" in (err or "") else 400)
+            return code, headers, json.dumps({"error": err}, ensure_ascii=False).encode("utf-8")
+        return 200, headers, json.dumps({"success": True, **info}, ensure_ascii=False).encode("utf-8")
 
     def _handle_test_ingestion_integration(self, current_user: User, integration_id: str) -> Tuple[int, Dict[str, str], bytes]:
         denied = self._require_admin(current_user, "Yalnizca yoneticiler entegrasyon baglantisini sinayabilir")

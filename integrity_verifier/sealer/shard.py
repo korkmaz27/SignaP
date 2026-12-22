@@ -17,7 +17,6 @@ import argparse
 import http.server
 import json
 import os
-import secrets
 import signal
 import socket
 import socketserver
@@ -30,6 +29,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from integrity_verifier.engine import listener_auth
 from integrity_verifier.sealer.config import SealerConfig
 from integrity_verifier.sealer.epoch_manager import EpochManager, OpenEpochState
 from integrity_verifier.sealer.config import VersionedConfigManager
@@ -116,12 +116,9 @@ class ShardHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         from integrity_verifier.engine.ingestion_manager import LogstashHTTPHandler
-        token = self.server.token
-        if token:
-            auth = self.headers.get("Authorization", "")
-            given = auth[7:] if auth.startswith("Bearer ") else self.headers.get("X-SignaP-Token", "")
-            if not secrets.compare_digest(str(given), str(token)):
-                return self._reply(401, {"error": "Geçersiz veya eksik token"})
+        if not listener_auth.token_ok(self.headers, self.server.token, self.server.token_prev,
+                                      self.server.token_prev_until):
+            return self._reply(401, {"error": "Geçersiz veya eksik token"})
         try:
             n = int(self.headers.get("Content-Length", 0))
             if n > self.MAX_BODY_BYTES:
@@ -159,6 +156,8 @@ def shard_main(config_path: str) -> None:
         server.tls_context = make_tls_context(cfg["tls_cert"], cfg["tls_key"])
     server.sealer = sealer
     server.token = cfg.get("token") or ""
+    server.token_prev = cfg.get("token_prev") or ""
+    server.token_prev_until = float(cfg.get("token_prev_until") or 0)
     server.shard_id = cfg["shard_id"]
     sealer.start()
 
@@ -217,6 +216,8 @@ class ShardSupervisor:
             "host": integration.get("listener_host", "0.0.0.0"),
             "port": int(integration.get("listener_port", 5044)),
             "token": integration.get("auth_token") or "",
+            "token_prev": integration.get("auth_token_prev") or "",
+            "token_prev_until": integration.get("auth_token_prev_until") or 0,
             "store_dir": self.store_dir,
             "state_dir": state_dir,
             "owners_dir": self.owners_dir,
