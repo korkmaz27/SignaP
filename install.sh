@@ -10,6 +10,8 @@
 #   SIGNAP_REPO    GitHub "owner/repo" to install from   (default: korkmaz27/SignaP)
 #   SIGNAP_BRANCH  Branch to install / update from        (default: main)
 #   GITHUB_TOKEN   Token for private repositories
+#   SIGNAP_OFFLINE=1  No internet: install from the directory of this script and do not touch
+#                     the package manager (python3, openssl, curl and a Java 17+ runtime must exist)
 # ==============================================================================
 
 set -euo pipefail
@@ -119,7 +121,14 @@ install_pkgs_pacman() {
         jre17-openjdk-headless
 }
 
-if command -v apt-get &>/dev/null; then
+OFFLINE="${SIGNAP_OFFLINE:-0}"
+SOURCE_DIR=""
+if [ "$OFFLINE" = 1 ]; then
+    SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    [ -f "$SOURCE_DIR/integrity_verifier/run_server.py" ] || fatal "Çevrimdışı kurulum: SignaP dosyaları $SOURCE_DIR altında bulunamadı."
+    for t in python3 openssl curl java; do command -v "$t" >/dev/null || fatal "Çevrimdışı kurulum: '$t' kurulu değil (java: 17+)."; done
+    info "Çevrimdışı kurulum: paket yöneticisi ve GitHub kullanılmıyor."
+elif command -v apt-get &>/dev/null; then
     install_pkgs_apt
 elif command -v dnf &>/dev/null; then
     install_pkgs_dnf_yum "dnf"
@@ -150,7 +159,15 @@ success "Java Runtime: $JAVA_VER"
 # ------------------------------------------------------------------------------
 info "SignaP dosyaları $INSTALL_DIR dizinine kuruluyor..."
 
-if [ -d "$INSTALL_DIR/.git" ]; then
+if [ "$OFFLINE" = 1 ]; then
+    mkdir -p "$INSTALL_DIR"
+    if [ "$SOURCE_DIR" != "$INSTALL_DIR" ]; then
+        # data/ and certs/ (keys, tokens, sealed records) of an existing installation are never touched
+        tar -C "$SOURCE_DIR" --exclude=./.git --exclude=./integrity_verifier/data --exclude=./integrity_verifier/certs -cf - . \
+            | tar -C "$INSTALL_DIR" --no-same-owner -xf -
+    fi
+    success "SignaP dosyaları kopyalandı: $(cat "$INSTALL_DIR/VERSION" 2>/dev/null || echo 'sürüm bilgisi yok')"
+elif [ -d "$INSTALL_DIR/.git" ]; then
     info "Mevcut kurulum bulundu. Güncellemeler alınıyor..."
     cd "$INSTALL_DIR"
     # Always point origin at the configured repository (older installs may track another fork)
@@ -234,6 +251,9 @@ mkdir -p "$INSTALL_DIR/integrity_verifier/data/windows"
 
 # Set permissions
 chmod -R u=rwX,go=rX "$INSTALL_DIR"
+# Seal private key, listener tokens, user hashes and the TLS key are readable by the service user only
+chmod -R go= "$INSTALL_DIR/integrity_verifier/data"
+chmod 600 "$CERTS_DIR/key.pem"
 
 # ------------------------------------------------------------------------------
 # 6. Configure & Enable Systemd Service
