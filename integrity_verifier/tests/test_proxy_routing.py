@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from integrity_verifier.engine.es_client import ElasticsearchClient
-from integrity_verifier.engine.kamusm_manager import KamuSMManager
+from integrity_verifier.engine.kamusm_manager import KamuSmManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 
 
@@ -27,7 +27,7 @@ class TestProxyRouting(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_kamusm_proxy_arguments_come_before_digest(self):
-        km = KamuSMManager(os.path.join(self.tmp, "k"))
+        km = KamuSmManager(os.path.join(self.tmp, "k"))
         km.config.update(customer_no="123", customer_pass="parola1234")
         epoch = os.path.join(self.tmp, "e.json")
         with open(epoch, "w") as f:
