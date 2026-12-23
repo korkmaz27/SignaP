@@ -797,10 +797,8 @@ class APIRouter:
                 context.verify_mode = ssl.CERT_NONE
 
             handlers: List[Any] = [urllib.request.HTTPSHandler(context=context)]
-            if self.proxy_manager and hasattr(self.proxy_manager, "is_enabled") and self.proxy_manager.is_enabled():
-                proxy_url = self.proxy_manager.get_proxy_url()
-                if proxy_url:
-                    handlers.append(urllib.request.ProxyHandler({'http': proxy_url, 'https': proxy_url}))
+            if self.proxy_manager and hasattr(self.proxy_manager, "urllib_handler"):
+                handlers.append(self.proxy_manager.urllib_handler(test_url))
 
             opener = urllib.request.build_opener(*handlers)
             req = urllib.request.Request(test_url, method="HEAD", headers={

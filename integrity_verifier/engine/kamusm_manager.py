@@ -391,11 +391,12 @@ class KamuSmManager:
             str(self.config.get("tss_port", 80)),
             self.config.get("customer_no", ""),
             self.config.get("customer_pass", ""),
-            self.config.get("hash_algo", "sha-256")
         ]
-
+        # The client's help text shows [digest] before [proxy], but tss-client-console 2.0.2 then reads the proxy
+        # address as a port number and crashes before sending anything. Proxy first, digest last works.
         if proxy_manager and hasattr(proxy_manager, "get_kamusm_proxy_args"):
             cmd.extend(proxy_manager.get_kamusm_proxy_args())
+        cmd.append(self.config.get("hash_algo", "sha-256"))
 
         last_error = None
         for attempt in range(1, max_retries + 1):
