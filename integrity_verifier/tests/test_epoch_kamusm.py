@@ -80,6 +80,7 @@ class TestEpochKamuSm(unittest.TestCase):
         st = self.agg.stamp_status()
         self.assertTrue(st["last_error"])
         self.assertEqual(self.verify().kamusm_status, "DAMGA BEKLİYOR")
+        self.agg._stamp_key = None                 # restart / corrected settings skip the back-off
         self.agg.kamusm_test_mode = True           # service back -> pending epoch gets stamped
         self.agg.tick()
         self.assertIsNone(self.agg.stamp_status()["last_error"])

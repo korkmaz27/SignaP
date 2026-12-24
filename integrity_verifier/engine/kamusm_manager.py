@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from typing import Dict, Any, Optional, List, Tuple
 
@@ -41,6 +42,64 @@ def is_allowed_kamusm_jar(jar_path: str) -> bool:
         return os.path.commonpath([allowed_dir, real_jar]) == allowed_dir
     except Exception:
         return False
+
+
+def inspect_token(file_path: str, zd_path: str) -> Dict[str, Any]:
+    """
+    Independent look at an RFC 3161 token with openssl: does it cover this file, is its signature intact, who signed
+    it and when. It does not check that the signer chains to the Kamu SM root ("signer" is for display).
+    """
+    out: Dict[str, Any] = {"parsed": False, "imprint_ok": None, "signature_ok": None}
+
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["openssl", *args], capture_output=True, timeout=15)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # The Kamu SM client writes the bare SignedData; put it into the ContentInfo envelope openssl expects.
+            with open(zd_path, "rb") as f:
+                der = f.read()
+
+            def tlv(tag: int, body: bytes) -> bytes:
+                n = len(body)
+                ln = bytes([n]) if n < 128 else bytes([0x80 | (n.bit_length() + 7) // 8]) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+                return bytes([tag]) + ln + body
+            head = 2 + (der[1] & 0x7F if len(der) > 1 and der[1] & 0x80 else 0)
+            token = zd_path
+            if der[:1] == b"\x30" and der[head:head + 2] == b"\x02\x01":
+                token = zd_path = os.path.join(tmp, "wrapped.der")
+                with open(token, "wb") as f:
+                    f.write(tlv(0x30, bytes.fromhex("06092a864886f70d010702") + tlv(0xA0, der)))
+            text = run("ts", "-reply", "-in", zd_path, "-token_in", "-text")
+            if text.returncode != 0:
+                text = run("ts", "-reply", "-in", zd_path, "-text")
+                token = os.path.join(tmp, "token.der")
+                run("ts", "-reply", "-in", zd_path, "-token_out", "-out", token)
+            body = text.stdout.decode("utf-8", "replace")
+            if text.returncode != 0 or "Message data:" not in body:
+                return out
+            out["parsed"] = True
+            algo = re.search(r"Hash Algorithm:\s*(\S+)", body)
+            stamp = re.search(r"Time stamp:\s*(.+)", body)
+            out["hash_algorithm"] = algo.group(1) if algo else None
+            out["time"] = stamp.group(1).strip() if stamp else None
+            block = body.split("Message data:", 1)[1].split("Serial number:", 1)[0]
+            imprint = "".join(re.sub(r"[^0-9a-f]", "", m) for m in
+                              re.findall(r"^\s*[0-9a-f]{4} - ((?:[0-9a-f]{2}[ -]?){1,16})", block, re.M))
+            with open(file_path, "rb") as f:
+                out["imprint_ok"] = hashlib.new((out["hash_algorithm"] or "sha256").replace("-", ""), f.read()).hexdigest() == imprint
+            cert = os.path.join(tmp, "signer.pem")
+            sig = run("cms", "-verify", "-inform", "DER", "-in", token, "-noverify", "-signer", cert, "-out", os.path.join(tmp, "o"))
+            out["signature_ok"] = sig.returncode == 0
+            if os.path.exists(cert) and os.path.getsize(cert):
+                out["signer"] = run("x509", "-in", cert, "-noout", "-subject", "-issuer", "-enddate",
+                                    "-nameopt", "utf8,sep_comma_plus").stdout.decode("utf-8", "replace").strip()
+                key = run("x509", "-in", cert, "-noout", "-text").stdout.decode("utf-8", "replace")
+                alg = re.search(r"Public Key Algorithm:\s*(\S+)", key)
+                size = re.search(r"Public-Key:\s*\((\d+) bit", key)
+                out["signer_key"] = " ".join(m.group(1) for m in (alg, size) if m)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return out
 
 
 LEGACY_BUNDLED_JAR_ALIASES = {
@@ -422,6 +481,12 @@ class KamuSmManager:
             except Exception as e:
                 last_error = str(e)
 
+            # Retry at once only when nothing can have been granted. If the server answered but the client failed
+            # on the answer, every retry would spend another credit.
+            if not any(w in (last_error or "") for w in ("ConnectException", "UnknownHostException", "NoRouteToHost",
+                                                         "Connection refused", "Connection timed out")):
+                return {"success": False, "retries": attempt - 1, "credit_may_be_spent": True,
+                        "error": f"Kamu SM mühürlemesi başarısız: {last_error}"}
             if attempt < max_retries:
                 time.sleep(retry_delay_seconds)
 
@@ -506,7 +571,14 @@ class KamuSmManager:
             stdout = res.stdout or ""
             stderr = res.stderr or ""
             combined = stdout + "\n" + stderr
-            if res.returncode == 0 and ("dogrulandi" in combined.lower() or "verified" in combined.lower() or "ok" in combined.lower() or "success" in combined.lower()):
+            low = combined.lower()
+            # The client may exit with 0 after an error ("... okurken hata ..."), so errors win and "ok" is not enough.
+            failed = any(w in low for w in ("hata", "error", "exception", "gecersiz", "gecerli degil"))
+            token = inspect_token(epoch_file_path, zd_path)
+            if token.get("imprint_ok") is False:
+                return {"valid": False, "status": "TAMPERED",
+                        "details": "Kamu SM Zaman Damgası İhlali: Dosya özeti damga içeriği ile uyuşmuyor!"}
+            if res.returncode == 0 and not failed and "zaman damgasi gecerli" in low:
                 return {
                     "valid": True,
                     "status": "VERIFIED",

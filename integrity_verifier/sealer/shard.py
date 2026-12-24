@@ -437,6 +437,12 @@ class EpochAggregator:
         st = self._load_stamp_state()
         if latest is None:
             return 0
+        c = self.kamusm.config
+        key = (c.get("tss_url"), c.get("tss_port"), c.get("customer_no"), c.get("customer_pass"),
+               tuple(self.proxy_manager.get_kamusm_proxy_args()) if self.proxy_manager else ())
+        if key == getattr(self, "_stamp_key", None) and time.time() < float(st.get("retry_after") or 0):
+            return 0
+        self._stamp_key = key       # corrected settings (or a restart) are tried at once
         done = 0
         while st["next_index"] <= latest.epoch_index and done < self.max_stamps_per_tick:
             path = self.store._get_epoch_path(f"epoch-{st['next_index']:08d}")
@@ -444,11 +450,15 @@ class EpochAggregator:
                 res = self.kamusm.sign_epoch_file(path, proxy_manager=self.proxy_manager,
                                                   _mock_for_test=self.kamusm_test_mode)
                 if not res.get("success"):
+                    # 1, 2, 4 ... 60 minutes: a stamp may have been granted (and charged) although the client failed
+                    st["failures"] = int(st.get("failures") or 0) + 1
+                    st["retry_after"] = time.time() + 60 * min(60, 2 ** (st["failures"] - 1))
                     st["last_error"] = f"epoch-{st['next_index']:08d}: {res.get('error')}"
                     st["last_error_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                     self._save_stamp_state(st)
                     return done
                 done += 1
+                st["failures"], st["retry_after"] = 0, 0
                 st["last_stamped"] = f"epoch-{st['next_index']:08d}"
                 st["last_stamped_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 st["last_error"] = None
