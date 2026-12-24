@@ -843,11 +843,31 @@ function setDefaultTimeRanges() {
   if (vStart && vEnd) {
     vStart.value = formatIsoForInput(past24h);
     vEnd.value = formatIsoForInput(now);
+    vStart.oninput = vEnd.oninput = updateLocalTimeHints;
+    updateLocalTimeHints();
   }
   if (sStart && sEnd) {
     sStart.value = formatIsoForInput(past24h);
     sEnd.value = formatIsoForInput(now);
   }
+}
+
+// The inputs are UTC; show what they mean on the user's own clock to avoid checking the wrong hours.
+function updateLocalTimeHints() {
+  [['verifyStartTime', 'verifyStartLocal'], ['verifyEndTime', 'verifyEndLocal']].forEach(([input, hint]) => {
+    const inEl = document.getElementById(input), hintEl = document.getElementById(hint);
+    if (!inEl || !hintEl) return;
+    const d = inEl.value ? new Date(inEl.value.slice(0, 16) + ':00Z') : null;
+    hintEl.textContent = d && !isNaN(d) ? `Bilgisayarınızın saatiyle: ${d.toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}` : '';
+  });
+}
+
+function verifyRangeError(startIso, endIso) {
+  const start = new Date(startIso), end = new Date(endIso);
+  if (isNaN(start) || isNaN(end)) return 'Lütfen başlangıç ve bitiş zamanını belirtin';
+  if (end <= start) return 'Bitiş zamanı başlangıçtan sonra olmalı';
+  if (start > new Date()) return 'Başlangıç zamanı henüz gelmedi. Saatler UTC olarak girilir (Türkiye saati = UTC + 3).';
+  return null;
 }
 
 function setTimePreset(hours) {
@@ -859,6 +879,7 @@ function setTimePreset(hours) {
     vStart.value = past.toISOString().slice(0, 16);
     vEnd.value = now.toISOString().slice(0, 16);
   }
+  updateLocalTimeHints();
   showToast(`Zaman aralığı ayarlandı: Son ${hours} saat`, 'info');
 }
 
@@ -923,6 +944,9 @@ async function handleStartVerification(e) {
   const partition = parseInt(document.getElementById('verifyPartition').value, 10) || 0;
   const startTime = toIsoUtc(document.getElementById('verifyStartTime').value);
   const endTime = toIsoUtc(document.getElementById('verifyEndTime').value);
+
+  const rangeError = verifyRangeError(startTime, endTime);
+  if (rangeError) { showToast(rangeError, 'error'); return; }
 
   const params = { source, partition, start_time: startTime, end_time: endTime };
 
@@ -1454,7 +1478,12 @@ function renderResultsDashboard(jobId, res) {
 
   if (statusStr === 'VERIFIED' || statusStr === 'DOĞRULANDI') {
     badge.classList.add('badge-success');
-    badge.textContent = '✓ DOĞRULANDI (TAM)';
+    const skipped = (res.unsealed_windows_count || 0) + (res.expired_windows_count || 0);
+    badge.textContent = skipped > 0 ? `✓ DOĞRULANDI (${skipped} pencere kapsam dışı)`
+      : (res.total_events_verified > 0 ? '✓ DOĞRULANDI (TAM)' : '✓ DOĞRULANDI (bu aralıkta olay yok)');
+  } else if (statusStr === 'DOĞRULANACAK MÜHÜR YOK') {
+    badge.classList.add('badge-warning');
+    badge.textContent = '⚠️ KONTROL EDİLEN MÜHÜR YOK';
   } else if (statusStr === 'AUTHORIZED_ALTERATION' || statusStr.includes('YETKİLİ DEĞİŞİKLİK')) {
     badge.classList.add('badge-warning');
     badge.textContent = '⚠️ YETKİLİ DEĞİŞİKLİK';
@@ -1483,7 +1512,7 @@ function renderResultsDashboard(jobId, res) {
       platformBadge.textContent = '⚠️ YETKİLİ DEĞİŞİKLİK';
     } else {
       platformBadge.className = 'badge badge-neutral';
-      platformBadge.textContent = statusStr || 'NÖTR';
+      platformBadge.textContent = statusStr === 'DOĞRULANACAK MÜHÜR YOK' ? 'KONTROL EDİLMEDİ' : (statusStr || 'NÖTR');
     }
   }
 

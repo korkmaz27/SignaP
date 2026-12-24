@@ -624,6 +624,8 @@ class EvidencePackVerifier:
         # 5. Determine Overall Verification Status
         if has_corruption:
             overall_status = "BOZULMA TESPİT EDİLDİ"
+        elif not self.windows and not self.groups:
+            overall_status = "DOĞRULANACAK MÜHÜR YOK"
         elif has_missing_or_access_errors:
             overall_status = "KISMEN DOĞRULANDI"
         elif has_authorized_alterations:

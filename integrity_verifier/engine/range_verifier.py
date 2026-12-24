@@ -81,6 +81,9 @@ class RangeVerificationResult:
         return asdict(self)
 
 
+STATUS_NOTHING_SEALED = "DOĞRULANACAK MÜHÜR YOK"
+
+
 class RangeVerificationEngine:
     def __init__(
         self,
@@ -487,6 +490,11 @@ class RangeVerificationEngine:
             overall_status = "BOZULMA TESPİT EDİLDİ"
         elif access_error_count > 0 and len([w for w in window_details if w.status == "DOĞRULANDI"]) == 0:
             overall_status = "DOĞRULANAMADI (ERİŞİM HATASI)"
+        elif (access_error_count == 0 and not range_window_roots
+              and out_of_scope_periods_count == 0 and out_of_scope_events == 0):
+            # Not a single sealed window was checked (future/open or expired range):
+            # reporting "verified" here would vouch for data nobody looked at.
+            overall_status = STATUS_NOTHING_SEALED
         elif access_error_count > 0 or out_of_scope_periods_count > 0 or out_of_scope_events > 0:
             overall_status = "KISMEN DOĞRULANDI"
         elif authorized_alterations_count > 0:

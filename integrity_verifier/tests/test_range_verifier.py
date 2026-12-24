@@ -221,6 +221,15 @@ class TestRangeVerifier(unittest.TestCase):
         self.assertEqual(res.status, "KISMEN DOĞRULANDI")
         self.assertEqual(res.out_of_scope_periods_count, 1)
 
+    def test_future_range_is_not_reported_as_verified(self):
+        res = self.engine.verify_range(
+            source="audit", partition=0,
+            requested_start_time="2099-01-01T13:00:00Z",
+            requested_end_time="2099-01-01T13:15:00Z"
+        )
+        self.assertEqual(res.awaiting_seal_count, 3)
+        self.assertEqual(res.status, "DOĞRULANACAK MÜHÜR YOK")
+
 
 if __name__ == "__main__":
     unittest.main()
