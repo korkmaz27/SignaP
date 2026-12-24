@@ -29,6 +29,7 @@ from integrity_verifier.engine.ingestion_manager import IngestionManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
 from integrity_verifier.engine.seal_status import SealStatusLookup
+from integrity_verifier.core.raw_text import raw_event_text
 
 
 class APIRouter:
@@ -1049,7 +1050,7 @@ class APIRouter:
                 seq = src.get("integrity", {}).get("seq")     # None: never passed through SignaP
                 
                 if can_view_content:
-                    payload = src.get("event", {}).get("original") or json.dumps(src.get("event", src), ensure_ascii=False)
+                    payload = raw_event_text(src) or json.dumps(src.get("event", src), ensure_ascii=False)
                 else:
                     payload = "[Gizlenmis Olay Icerigi - Yetki Yok]"
 

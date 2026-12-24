@@ -17,6 +17,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Any, Tuple
 
+from integrity_verifier.core.raw_text import raw_event_text
 from integrity_verifier.core.canonical import canonicalize, canonicalize_raw, canonicalize_fields
 from integrity_verifier.core.crypto import verify_signature, compute_hash, DEFAULT_HASH_ALGO
 from integrity_verifier.core.merkle import MerkleTree
@@ -31,7 +32,7 @@ from integrity_verifier.storage.local_store import LocalStore
 from integrity_verifier.storage.worm_store import IWORMStore
 
 # Raw mode only needs these fields back from Elasticsearch (not the whole document).
-RAW_SOURCE_FIELDS = ["event.original", "raw_message", "integrity.seq", "integrity.source", "_offset"]
+RAW_SOURCE_FIELDS = ["event.original", "integrity.original", "raw_message", "integrity.seq", "integrity.source", "_offset"]
 
 
 @dataclass
@@ -364,7 +365,7 @@ class RangeVerificationEngine:
                 tree = MerkleTree(algo=matched_grp.hash_algo)
                 for ev in es_events:
                     if matched_grp.dataset_mode == "raw":
-                        raw_val = ev.get("event", {}).get("original", ev.get("raw_message", ""))
+                        raw_val = raw_event_text(ev)
                         leaf_bytes = raw_val.encode("utf-8") if isinstance(raw_val, str) else canonicalize(raw_val)
                     else:
                         leaf_bytes = canonicalize_fields(ev, matched_grp.field_list)
@@ -414,7 +415,7 @@ class RangeVerificationEngine:
                                 reconstructed_tree.add_leaf(bytes.fromhex(revert_hashes[eid]))
                             else:
                                 if matched_grp.dataset_mode == "raw":
-                                    raw_val = ev.get("event", {}).get("original", ev.get("raw_message", ""))
+                                    raw_val = raw_event_text(ev)
                                     leaf_bytes = raw_val.encode("utf-8") if isinstance(raw_val, str) else canonicalize(raw_val)
                                 else:
                                     leaf_bytes = canonicalize_fields(ev, matched_grp.field_list)

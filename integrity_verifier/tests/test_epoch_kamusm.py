@@ -98,6 +98,20 @@ class TestEpochKamuSm(unittest.TestCase):
         self.assertEqual(res.status, "KISMEN DOĞRULANDI")
         self.assertTrue(res.errors)
 
+    def test_untouched_copy_is_verified_but_never_hides_a_change(self):
+        self.feed()
+        self.clock.t = HOUR + 3600 + 430
+        self.sealer.tick()
+        docs = self.es.documents
+        for d in docs:                             # ingest pipeline removed event.original, the copy stayed
+            d["integrity"]["original"] = d["event"].pop("original")
+        self.assertEqual(self.verify().status, "DOĞRULANDI")
+        docs[3]["event"]["original"] = "changed"   # altered text next to a correct copy
+        self.assertEqual(self.verify().status, "BOZULMA TESPİT EDİLDİ")
+        del docs[3]["event"]["original"]
+        docs[3]["integrity"]["original"] += "x"
+        self.assertEqual(self.verify().status, "BOZULMA TESPİT EDİLDİ")
+
     def test_failure_is_retried_and_history_not_stamped(self):
         self.feed()
         self.clock.t = HOUR + 3600 + 430

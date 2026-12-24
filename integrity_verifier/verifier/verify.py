@@ -436,7 +436,12 @@ class EvidencePackVerifier:
                 
                 # Check mode
                 if dataset_mode == "raw":
-                    raw_content = ev.get("event", {}).get("original", ev.get("raw_message", ""))
+                    # same rule as core/raw_text.py (this file stays standalone): an untouched copy counts only when
+                    # event.original is absent or identical
+                    raw_content = (ev.get("event") or {}).get("original")
+                    copy_text = (ev.get("integrity") or {}).get("original")
+                    if raw_content is None:
+                        raw_content = copy_text if copy_text is not None else ev.get("raw_message", "")
                     if isinstance(raw_content, str):
                         leaf_bytes = raw_content.encode("utf-8")
                     else:

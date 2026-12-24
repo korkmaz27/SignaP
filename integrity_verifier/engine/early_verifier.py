@@ -10,6 +10,7 @@ Automatically verifies sealed groups while data is fresh in the Hot Tier:
 
 from datetime import datetime, timezone
 from typing import Tuple, Optional
+from integrity_verifier.core.raw_text import raw_event_text
 from integrity_verifier.core.canonical import canonicalize, canonicalize_raw, canonicalize_fields
 from integrity_verifier.core.merkle import MerkleTree
 from integrity_verifier.core.models import GroupRecord
@@ -66,7 +67,7 @@ class EarlyVerificationRunner:
         tree = MerkleTree(algo=group.hash_algo)
         for ev in es_events:
             if group.dataset_mode == "raw":
-                raw_val = ev.get("event", {}).get("original", ev.get("raw_message", ""))
+                raw_val = raw_event_text(ev)
                 leaf_bytes = raw_val.encode("utf-8") if isinstance(raw_val, str) else canonicalize(raw_val)
             else:
                 leaf_bytes = canonicalize_fields(ev, group.field_list)
