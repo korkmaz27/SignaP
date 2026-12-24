@@ -10,12 +10,13 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from integrity_verifier.api.auth import AuthManager
 from integrity_verifier.api.job_manager import JobManager
 from integrity_verifier.api.router import APIRouter
 from integrity_verifier.storage.local_store import LocalStore
-from integrity_verifier.engine.es_client import MockElasticsearchCluster, ElasticsearchClient
+from integrity_verifier.engine.es_client import ElasticsearchAccessException, MockElasticsearchCluster, ElasticsearchClient
 from integrity_verifier.engine.range_verifier import RangeVerificationEngine
 from integrity_verifier.reports.audit_logger import AuditLogger
 from integrity_verifier.reports.evidence_pack import EvidencePackBuilder
@@ -364,6 +365,29 @@ class TestElasticsearchIntegration(unittest.TestCase):
             self.assertEqual(last_call.args[0], "POST")
             self.assertEqual(last_call.args[1], "logs-app-*,security-2026/_search")
             self.assertEqual(last_call.args[2]["sort"], [{"@timestamp": {"order": "desc", "unmapped_type": "date"}}])
+
+    def test_search_text_is_kql_with_lucene_fallback(self):
+        client = ElasticsearchClient(endpoint_url="http://127.0.0.1:9200")
+        q = 'agent.name : "fleet-01 and co" and data_stream.dataset : ("a" or "b") and not integrity.seq : *'
+        sent = []
+
+        def old_es(method, path, body=None, timeout=None):
+            sent.append(json.loads(json.dumps(body)))
+            if "kql" in json.dumps(body):
+                raise ElasticsearchAccessException("Elasticsearch Hatası (HTTP 400): unknown query [kql]")
+            return {"hits": {"total": {"value": 10000, "relation": "gte"}, "hits": []}}
+
+        with patch.object(client, "_http_request", side_effect=old_es):
+            res = client.search_query(query_text=q)
+        self.assertTrue(res["total_is_lower_bound"])
+        self.assertEqual(sent[0]["query"]["bool"]["must"][0]["kql"]["query"], q)
+        self.assertEqual(sent[1]["query"]["bool"]["must"][0]["query_string"], {
+            "query": 'agent.name:"fleet-01 and co" AND data_stream.dataset:("a" OR "b") AND NOT integrity.seq:*',
+            "default_operator": "AND"})
+
+        with patch.object(client, "_http_request", side_effect=ElasticsearchAccessException("line 1:3: syntax")):
+            with self.assertRaises(ElasticsearchAccessException):
+                client.search_query(query_text="a :")
 
 
 if __name__ == "__main__":

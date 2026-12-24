@@ -1154,7 +1154,7 @@ async function handleSearchFilter() {
     const queriedIndexLabel = data.index ? ` [${data.index}]` : '';
     if (statsBadge) {
       statsBadge.className = 'badge badge-success';
-      statsBadge.textContent = `${data.total || 0} Olay Bulundu${queriedIndexLabel}`;
+      statsBadge.textContent = `${data.total || 0}${data.total_is_lower_bound ? '+' : ''} Olay Bulundu${queriedIndexLabel}`;
     }
     showToast(`Elasticsearch'ten (${data.index || '*'}) ${data.returned || 0} kayıt başarıyla getirildi (Toplam eşleşen: ${data.total || 0}).`, 'success');
   } catch (err) {
@@ -1223,7 +1223,7 @@ function renderSearchResults(hits, total, errorMsg, kamusmEnabled) {
         <td>${escapeHtml(trTime(hit.timestamp) || '-')}</td>
         <td class="mono" style="font-size: 12px;"><span class="badge badge-info">${escapeHtml(hit.index || '-')}</span></td>
         <td>${escapeHtml(hit.source || '-')}</td>
-        <td class="mono">${hit.seq !== undefined ? hit.seq : '-'}</td>
+        <td class="mono">${hit.seq ?? '-'}</td>
         <td title="${escapeHtml(hit.payload || '')}" style="max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
           ${escapeHtml(hit.payload || '-')}
         </td>

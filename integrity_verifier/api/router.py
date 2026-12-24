@@ -1046,7 +1046,7 @@ class APIRouter:
                 offset = src.get("_offset", idx)
                 timestamp = src.get("@timestamp") or src.get("logappend_time", "N/A")
                 doc_source = src.get("integrity", {}).get("source", source if source != "*" else hit_index)
-                seq = src.get("integrity", {}).get("seq", offset)
+                seq = src.get("integrity", {}).get("seq")     # None: never passed through SignaP
                 
                 if can_view_content:
                     payload = src.get("event", {}).get("original") or json.dumps(src.get("event", src), ensure_ascii=False)
@@ -1075,6 +1075,7 @@ class APIRouter:
             resp_payload = {
                 "success": True,
                 "total": results.get("total", len(hits_output)),
+                "total_is_lower_bound": bool(results.get("total_is_lower_bound")),
                 "returned": len(hits_output),
                 "index": target_index,
                 "query": query_text,

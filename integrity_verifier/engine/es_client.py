@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import fnmatch
 import ipaddress
 import json
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -469,7 +470,9 @@ class ElasticsearchClient(IElasticsearchClient):
 
             try:
                 err_json = json.loads(err_body)
-                reason = err_json.get("error", {}).get("reason") or err_json.get("error")
+                err = err_json.get("error", {})
+                roots = [str(r.get("reason")) for r in err.get("root_cause") or [] if r.get("reason")] if isinstance(err, dict) else []
+                reason = " / ".join(dict.fromkeys(([str(err["reason"])] if err.get("reason") else []) + roots)) or err
                 if reason:
                     raise ElasticsearchAccessException(f"Elasticsearch Hatası (HTTP {e.code}): {reason}")
             except (json.JSONDecodeError, AttributeError):
@@ -695,7 +698,8 @@ class ElasticsearchClient(IElasticsearchClient):
             must_clauses.append({"range": {"@timestamp": range_clause}})
 
         if query_text and query_text.strip():
-            must_clauses.append({"query_string": {"query": query_text.strip()}})
+            # same language as the Kibana search bar; dates in the query are Türkiye time like the rest of the UI
+            must_clauses.append({"kql": {"query": query_text.strip(), "time_zone": "+03:00"}})
         else:
             must_clauses.append({"match_all": {}})
 
@@ -716,14 +720,33 @@ class ElasticsearchClient(IElasticsearchClient):
         cleaned_parts = [p.strip() for p in (target or "").split(",") if p.strip()]
         target_index = ",".join(cleaned_parts) if cleaned_parts else "_all"
         encoded_target = urllib.parse.quote(target_index, safe=",*-_.")
-        resp = self._http_request("POST", f"{encoded_target}/_search", body)
+        try:
+            resp = self._http_request("POST", f"{encoded_target}/_search", body)
+        except ElasticsearchAccessException as e:
+            if "unknown query [kql]" not in str(e):
+                raise
+            # Elasticsearch before 9.x has no KQL query: closest Lucene form (operators in capitals, AND by default)
+            for i, clause in enumerate(must_clauses):
+                if "kql" in clause:
+                    must_clauses[i] = {"query_string": {"query": kql_to_lucene(query_text.strip()), "default_operator": "AND"}}
+            resp = self._http_request("POST", f"{encoded_target}/_search", body)
         raw_hits = resp.get("hits", {}).get("hits", [])
         total_val = resp.get("hits", {}).get("total", {})
         total = total_val.get("value", len(raw_hits)) if isinstance(total_val, dict) else int(total_val)
         return {
             "total": total,
+            "total_is_lower_bound": isinstance(total_val, dict) and total_val.get("relation") == "gte",
             "hits": raw_hits
         }
+
+
+def kql_to_lucene(text: str) -> str:
+    """Upper-cases and/or/not and closes up "field : value", leaving quoted text untouched."""
+    parts = re.split(r'("(?:\\.|[^"\\])*")', text)
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"\b(and|or|not)\b", lambda m: m.group(1).upper(), parts[i], flags=re.I)
+        parts[i] = re.sub(r"\s*:\s*", ":", parts[i])
+    return "".join(parts)
 
 
 def fetch_window_events_robust(
