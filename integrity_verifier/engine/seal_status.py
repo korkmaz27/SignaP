@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from integrity_verifier.core.models import EpochRecord, WindowRecord
 from integrity_verifier.engine.kamusm_manager import inspect_token
+from integrity_verifier.reports.pdf_generator import tr_time
 
 SEALED, UNSEALED, SEAL_PENDING = "Mühürlü", "Mühürsüz", "Mühür Bekliyor"
 
@@ -117,6 +118,8 @@ class SealStatusLookup:
         w = self._window(source, part, seq)
         if w is None or groups[0].group_merkle_root not in w.group_roots:
             return {"status": SEALED, "kamusm_status": "Damga Bekliyor", "seal_detail": f"{where}: 5 dakikalık pencere henüz kapanmadı"}
+        # Old logs read late are sealed when they ARRIVE: range verification needs this time, not the log's own
+        where += f" · Mühür penceresi: {tr_time(w.start_time)} - {tr_time(w.end_time, True)} (doğrulamada bu saati seçin)"
         ep = self._epoch(w)
         if ep is None:
             return {"status": SEALED, "kamusm_status": "Damga Bekliyor", "seal_detail": f"{where}: saatlik dönem henüz kapanmadı"}

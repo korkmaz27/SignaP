@@ -10,6 +10,7 @@ from integrity_verifier.engine.es_client import ElasticsearchAccessException, Mo
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
 from integrity_verifier.engine.range_verifier import RangeVerificationEngine
 from integrity_verifier.engine.seal_status import SealStatusLookup
+from integrity_verifier.reports.pdf_generator import tr_time
 from integrity_verifier.sealer.live import LiveSealer
 from integrity_verifier.sealer.shard import EpochAggregator
 from integrity_verifier.storage.local_store import LocalStore
@@ -78,6 +79,7 @@ class TestEpochKamuSm(unittest.TestCase):
         self.agg.tick()
         self.assertEqual((look(199)["status"], look(199)["kamusm_status"]), ("Mühürlü", "Damgalı (TEST)"))
         self.assertEqual(look(200)["status"], "Mühür Bekliyor")
+        self.assertIn(f"Mühür penceresi: {tr_time(iso(T0))}", look(5)["seal_detail"])
         self.assertEqual(look(1, "../x:0")["status"], "Mühürsüz")
         eps = LocalStore(self.store_dir).list_epochs()
         with open(LocalStore(self.store_dir)._get_epoch_path(eps[-1].epoch_id), "a") as f:
