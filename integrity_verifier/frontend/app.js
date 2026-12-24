@@ -3142,6 +3142,9 @@ async function loadNtpSettings() {
     });
     if (!res.ok) return;
 
+    const serverNow = Date.parse(res.headers.get('Date'));
+    if (!isNaN(serverNow)) state.serverClockOffset = serverNow - Date.now();
+
     const data = await res.json();
     state.ntpConfig = data;
 
@@ -3250,10 +3253,10 @@ function renderNtpSyncStatus(syncRes) {
       if (refIdEl) refIdEl.textContent = syncRes.ref_id || '--';
 
       const sTimeEl = document.getElementById('ntpResServerTime');
-      if (sTimeEl) sTimeEl.textContent = syncRes.server_time || '--';
+      if (sTimeEl) sTimeEl.textContent = trTime(syncRes.server_time) || '--';
 
       const cTimeEl = document.getElementById('ntpResClientTime');
-      if (cTimeEl) cTimeEl.textContent = syncRes.local_time || '--';
+      if (cTimeEl) cTimeEl.textContent = trTime(syncRes.local_time) || '--';
 
       const driftStatusEl = document.getElementById('ntpResDriftStatus');
       if (driftStatusEl) {
@@ -3389,10 +3392,10 @@ function updateNtpLiveClocks() {
 
   const now = new Date();
 
-  // Format UTC: YYYY-MM-DD HH:mm:ss UTC
   const pad = (n) => String(n).padStart(2, '0');
-  const utcStr = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} UTC`;
-  utcEl.textContent = utcStr;
+  // SignaP sunucusunun kendi saati (HTTP Date başlığından); bilgisayarın saatinden bağımsızdır
+  utcEl.textContent = state.serverClockOffset === undefined ? '--'
+    : trTime(new Date(now.getTime() + state.serverClockOffset).toISOString().slice(0, 19) + 'Z');
 
   // Selected timezone
   const tzSelect = document.getElementById('ntpTimezoneSelect');

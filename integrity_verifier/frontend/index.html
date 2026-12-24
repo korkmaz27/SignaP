@@ -1457,12 +1457,12 @@ and not user.name : _*</textarea>
         <div class="card-title">Canlı Sistem Saati & Senkronizasyon Durumu</div>
         <div class="grid-3" style="margin-top: 12px;">
           <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px; text-align: center;">
-            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; letter-spacing: 0.5px;">Sunucu UTC Saati</div>
-            <div id="ntpUtcClockDisplay" style="font-family: monospace; font-size: 17px; font-weight: 700; color: var(--accent-primary); margin-top: 6px;">--:--:-- UTC</div>
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; letter-spacing: 0.5px;">SignaP Sunucu Saati (Türkiye)</div>
+            <div id="ntpUtcClockDisplay" style="font-family: monospace; font-size: 17px; font-weight: 700; color: var(--accent-primary); margin-top: 6px;">--</div>
           </div>
 
           <div style="background-color: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px; text-align: center;">
-            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; letter-spacing: 0.5px;">Sistem Yerel Saati (<span id="ntpTzLabelDisplay">UTC+03:00</span>)</div>
+            <div style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; letter-spacing: 0.5px;">Bu Bilgisayarın Saati (<span id="ntpTzLabelDisplay">UTC+03:00</span>)</div>
             <div id="ntpLocalClockDisplay" style="font-family: monospace; font-size: 17px; font-weight: 700; color: var(--text-primary); margin-top: 6px;">--:--:--</div>
           </div>
 
@@ -1588,8 +1588,8 @@ and not user.name : _*</textarea>
             </div>
             <div>
               <div><strong>NTP Referans ID (Ref ID):</strong> <span id="ntpResRefId" style="font-family: monospace;">--</span></div>
-              <div><strong>Sunucu İletim Zamanı (UTC):</strong> <span id="ntpResServerTime" style="font-family: monospace;">--</span></div>
-              <div><strong>Yerel İstemci Zamanı (UTC):</strong> <span id="ntpResClientTime" style="font-family: monospace;">--</span></div>
+              <div><strong>NTP Sunucusunun Saati (Türkiye):</strong> <span id="ntpResServerTime" style="font-family: monospace;">--</span></div>
+              <div><strong>SignaP Sunucusunun Saati (Türkiye):</strong> <span id="ntpResClientTime" style="font-family: monospace;">--</span></div>
               <div><strong>Sapma Tolerans Durumu:</strong> <span id="ntpResDriftStatus">--</span></div>
             </div>
           </div>
