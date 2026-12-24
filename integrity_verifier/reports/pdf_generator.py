@@ -5,12 +5,21 @@ Generates an official signed audit report for the Range Batch Verification featu
 Zero external pip dependencies.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import tempfile
 from typing import Dict, Any, List, Optional
 from integrity_verifier.core.crypto import sign_bytes, compute_hash, DEFAULT_SIG_ALGO
 from integrity_verifier.engine.range_verifier import RangeVerificationResult
+
+
+def tr_time(iso: str, only_time: bool = False) -> str:
+    """UTC record time -> Türkiye time (UTC+3) for display; unknown formats are returned unchanged."""
+    try:
+        t = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ") + timedelta(hours=3)
+    except (TypeError, ValueError):
+        return iso
+    return t.strftime("%H:%M:%S" if only_time else "%d.%m.%Y %H:%M:%S")
 
 
 class PDFBuilder:
@@ -206,8 +215,8 @@ class AuditReportPDFGenerator:
         builder.draw_text(result.status, 235, 731, font="F2", size=10, color=badge_fg)
 
         builder.draw_text(f"Kaynak / Stream: {result.source} (Partition {result.partition})", 55, 705, font="F1", size=9)
-        builder.draw_text(f"Talep Edilen Aralik: {result.requested_range['start_time']} - {result.requested_range['end_time']}", 55, 690, font="F1", size=9)
-        builder.draw_text(f"Fiilen Dogrulanan:  {result.actual_verified_range['start_time']} - {result.actual_verified_range['end_time']}", 55, 675, font="F2", size=9)
+        builder.draw_text(f"Talep Edilen Aralik: {tr_time(result.requested_range['start_time'])} - {tr_time(result.requested_range['end_time'])} (Turkiye saati)", 55, 690, font="F1", size=9)
+        builder.draw_text(f"Fiilen Dogrulanan:  {tr_time(result.actual_verified_range['start_time'])} - {tr_time(result.actual_verified_range['end_time'])}", 55, 675, font="F2", size=9)
 
         # Audit Metadata Box
         builder.draw_rect(40, 580, 515.28, 75, fill_color=(1, 1, 1), stroke_color=(0.88, 0.90, 0.94))
@@ -215,7 +224,7 @@ class AuditReportPDFGenerator:
         builder.draw_line(55, 632, 540, 632, stroke_color=(0.9, 0.9, 0.9))
 
         builder.draw_text(f"Denetimi Yapan: {username}", 55, 618, font="F1", size=8.5)
-        builder.draw_text(f"Islem Zamani:   {result.verified_at}", 55, 603, font="F1", size=8.5)
+        builder.draw_text(f"Islem Zamani:   {tr_time(result.verified_at)}", 55, 603, font="F1", size=8.5)
         builder.draw_text(f"Toplam Pencere: {result.total_windows} (Dogrulanan: {result.verified_windows_count}, Muhur Bekleyen: {result.awaiting_seal_count})", 55, 588, font="F1", size=8.5)
 
         builder.draw_text(f"Bozulma Sayisi:       {result.corruption_count}", 320, 618, font="F2", size=8.5, color=(0.8, 0, 0) if result.corruption_count else (0, 0, 0))
@@ -225,7 +234,7 @@ class AuditReportPDFGenerator:
         # Table Header
         builder.draw_rect(40, 540, 515.28, 22, fill_color=(0.20, 0.28, 0.44))
         builder.draw_text("Pencere ID", 45, 547, font="F2", size=8, color=(1, 1, 1))
-        builder.draw_text("Zaman Araligi", 160, 547, font="F2", size=8, color=(1, 1, 1))
+        builder.draw_text("Zaman Araligi (TR)", 160, 547, font="F2", size=8, color=(1, 1, 1))
         builder.draw_text("Olay", 320, 547, font="F2", size=8, color=(1, 1, 1))
         builder.draw_text("WORM", 360, 547, font="F2", size=8, color=(1, 1, 1))
         builder.draw_text("Durum", 430, 547, font="F2", size=8, color=(1, 1, 1))
@@ -236,7 +245,7 @@ class AuditReportPDFGenerator:
             bg_color = (0.97, 0.98, 1.0) if (len(result.windows) % 2 == 0) else (1, 1, 1)
             builder.draw_rect(40, y - 4, 515.28, 18, fill_color=bg_color)
             builder.draw_text(w.window_id[:18], 45, y, font="F3", size=7)
-            builder.draw_text(f"{w.start_time[11:19]} - {w.end_time[11:19]}", 160, y, font="F1", size=7.5)
+            builder.draw_text(f"{tr_time(w.start_time, True)} - {tr_time(w.end_time, True)}", 160, y, font="F1", size=7.5)
             builder.draw_text(str(w.event_count), 320, y, font="F1", size=7.5)
             builder.draw_text(w.worm_status, 360, y, font="F1", size=7)
 

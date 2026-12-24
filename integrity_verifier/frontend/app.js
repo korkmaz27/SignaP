@@ -832,7 +832,7 @@ function setDefaultTimeRanges() {
   const past24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
   const formatIsoForInput = (d) => {
-    return d.toISOString().slice(0, 16);
+    return toTrInput(d);
   };
 
   const vStart = document.getElementById('verifyStartTime');
@@ -843,8 +843,6 @@ function setDefaultTimeRanges() {
   if (vStart && vEnd) {
     vStart.value = formatIsoForInput(past24h);
     vEnd.value = formatIsoForInput(now);
-    vStart.oninput = vEnd.oninput = updateLocalTimeHints;
-    updateLocalTimeHints();
   }
   if (sStart && sEnd) {
     sStart.value = formatIsoForInput(past24h);
@@ -852,21 +850,11 @@ function setDefaultTimeRanges() {
   }
 }
 
-// The inputs are UTC; show what they mean on the user's own clock to avoid checking the wrong hours.
-function updateLocalTimeHints() {
-  [['verifyStartTime', 'verifyStartLocal'], ['verifyEndTime', 'verifyEndLocal']].forEach(([input, hint]) => {
-    const inEl = document.getElementById(input), hintEl = document.getElementById(hint);
-    if (!inEl || !hintEl) return;
-    const d = inEl.value ? new Date(inEl.value.slice(0, 16) + ':00Z') : null;
-    hintEl.textContent = d && !isNaN(d) ? `Bilgisayarınızın saatiyle: ${d.toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}` : '';
-  });
-}
-
 function verifyRangeError(startIso, endIso) {
   const start = new Date(startIso), end = new Date(endIso);
   if (isNaN(start) || isNaN(end)) return 'Lütfen başlangıç ve bitiş zamanını belirtin';
   if (end <= start) return 'Bitiş zamanı başlangıçtan sonra olmalı';
-  if (start > new Date()) return 'Başlangıç zamanı henüz gelmedi. Saatler UTC olarak girilir (Türkiye saati = UTC + 3).';
+  if (start > new Date()) return 'Başlangıç zamanı henüz gelmedi (saatler Türkiye saatidir)';
   return null;
 }
 
@@ -876,10 +864,9 @@ function setTimePreset(hours) {
   const vStart = document.getElementById('verifyStartTime');
   const vEnd = document.getElementById('verifyEndTime');
   if (vStart && vEnd) {
-    vStart.value = past.toISOString().slice(0, 16);
-    vEnd.value = now.toISOString().slice(0, 16);
+    vStart.value = toTrInput(past);
+    vEnd.value = toTrInput(now);
   }
-  updateLocalTimeHints();
   showToast(`Zaman aralığı ayarlandı: Son ${hours} saat`, 'info');
 }
 
@@ -1233,7 +1220,7 @@ function renderSearchResults(hits, total, errorMsg, kamusmEnabled) {
     return `
       <tr>
         <td class="mono">#${hit.offset}</td>
-        <td>${escapeHtml(hit.timestamp || '-')}</td>
+        <td>${escapeHtml(trTime(hit.timestamp) || '-')}</td>
         <td class="mono" style="font-size: 12px;"><span class="badge badge-info">${escapeHtml(hit.index || '-')}</span></td>
         <td>${escapeHtml(hit.source || '-')}</td>
         <td class="mono">${hit.seq !== undefined ? hit.seq : '-'}</td>
@@ -1328,7 +1315,7 @@ function startJobPolling(jobId) {
 }
 
 function updateActiveJobCard(job) {
-  document.getElementById('activeJobScope').textContent = `Kaynak: ${job.source} | Bölüm: ${job.partition} | ${job.requested_start_time} - ${job.requested_end_time}`;
+  document.getElementById('activeJobScope').textContent = `Kaynak: ${job.source} | Bölüm: ${job.partition} | ${trTime(job.requested_start_time)} - ${trTime(job.requested_end_time)}`;
   document.getElementById('activeJobProgressBar').style.width = `${job.progress_percent}%`;
   document.getElementById('activeJobPercent').textContent = `${job.progress_percent}%`;
   document.getElementById('activeJobWindows').textContent = `${job.processed_windows} / ${job.total_windows}`;
@@ -1552,9 +1539,9 @@ function renderResultsDashboard(jobId, res) {
 
   // Scope & Boundary Info
   document.getElementById('resRequestedRange').textContent =
-    `${res.requested_range.start_time} — ${res.requested_range.end_time}`;
+    `${trTime(res.requested_range.start_time)} — ${trTime(res.requested_range.end_time)}`;
   document.getElementById('resActualRange').textContent =
-    `${res.actual_aligned_range.start_time} — ${res.actual_aligned_range.end_time}`;
+    `${trTime(res.actual_aligned_range.start_time)} — ${trTime(res.actual_aligned_range.end_time)}`;
   document.getElementById('resSourcePartition').textContent =
     `${res.source} (Partition ${res.partition})`;
 
@@ -1625,7 +1612,7 @@ function renderResultsDashboard(jobId, res) {
       const wormHash = g.worm_root_hash ? `${g.worm_root_hash.slice(0, 10)}...` : '-';
 
       tr.innerHTML = `
-        <td class="mono">${g.window_start} - ${g.window_end}</td>
+        <td class="mono">${trTime(g.window_start)} - ${trTime(g.window_end)}</td>
         <td class="mono">${g.group_id}</td>
         <td><strong>${g.event_count}</strong></td>
         <td class="mono">${esHash}</td>
@@ -1669,10 +1656,10 @@ async function loadJobsHistory() {
         <td class="mono"><strong>${j.job_id}</strong></td>
         <td>${j.username}</td>
         <td>${j.source} (p${j.partition})</td>
-        <td style="font-size: 11.5px;">${j.requested_start_time} <br> ${j.requested_end_time}</td>
+        <td style="font-size: 11.5px;">${trTime(j.requested_start_time)} <br> ${trTime(j.requested_end_time)}</td>
         <td>${statusBadge}</td>
         <td><strong>${j.progress_percent}%</strong></td>
-        <td style="font-size: 11.5px;">${j.created_at}</td>
+        <td style="font-size: 11.5px;">${trTime(j.created_at)}</td>
         <td>
           ${j.status === 'COMPLETED' ?
             `<button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px;" onclick="loadJobResults('${j.job_id}')">Sonuçları Gör</button>` :
@@ -1825,7 +1812,7 @@ async function loadUsers() {
         <td>${lockBadge}</td>
         <td>${u.failed_login_attempts} / 5</td>
         <td>${u.elastic_user_mapping || '<span style="color:var(--text-muted);">(Yok)</span>'}</td>
-        <td style="font-size: 11.5px;">${u.created_at}</td>
+        <td style="font-size: 11.5px;">${trTime(u.created_at)}</td>
         <td>${actionsHtml}</td>
       `;
       tbody.appendChild(tr);
@@ -2190,7 +2177,7 @@ function renderAuthProvidersTable(providers, isAdmin) {
 
     // Last test timestamp
     const lastTestHtml = item.last_test_time
-      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(item.last_test_time)}</span>`
+      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(trTime(item.last_test_time))}</span>`
       : `<span style="color: var(--text-muted); font-size: 11.5px;">Henüz Sınanmadı</span>`;
 
     // Authenticated users count
@@ -3508,7 +3495,7 @@ function renderSealingStatus(sealing) {
     return;
   }
   body.innerHTML = parts.map(p => {
-    const end = p.open_window_end ? new Date(p.open_window_end * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '-';
+    const end = p.open_window_end ? trTime(new Date(p.open_window_end * 1000).toISOString().slice(0, 19) + 'Z') : '-';
     return `<tr><td style="font-family: monospace; font-size: 12.5px;">${escapeHtml(p.source)}</td>` +
       `<td>${p.partition}</td><td style="font-family: monospace;">${fmt(p.last_seq)}</td>` +
       `<td style="font-family: monospace;">${fmt(p.sealed_upto)}</td><td style="font-size: 12px;">${end}</td>` +
@@ -3584,7 +3571,7 @@ function renderIntegrationsTable(integrations, isAdmin) {
 
     // Last event timestamp
     const lastEventHtml = item.last_event_time
-      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(item.last_event_time)}</span>`
+      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(trTime(item.last_event_time))}</span>`
       : `<span style="color: var(--text-muted); font-size: 11.5px;">Henüz Veri Yok</span>`;
 
     // Events count
@@ -4128,7 +4115,7 @@ async function loadAuditLogs() {
       const artifactsText = (entry.downloaded_artifacts || []).join(', ') || '-';
 
       tr.innerHTML = `
-        <td style="font-size: 11.5px;" class="mono">${entry.timestamp}</td>
+        <td style="font-size: 11.5px;" class="mono">${trTime(entry.timestamp)}</td>
         <td>${typeBadge}</td>
         <td><strong>${entry.username}</strong></td>
         <td>${scopeText}</td>
@@ -4226,17 +4213,29 @@ function showToast(message, type = 'info') {
   }, 4000);
 }
 
-// The time inputs are labelled and pre-filled as UTC, so their value must be read as UTC.
-// (new Date("YYYY-MM-DDTHH:MM") would interpret it in the browser's local time zone and
-// shift the requested range by the UTC offset, e.g. 3 hours in Türkiye.)
-function toIsoUtc(datetimeLocalVal) {
-  if (!datetimeLocalVal) return null;
-  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2})?/.exec(datetimeLocalVal);
+// The UI shows and reads Türkiye time (UTC+3 all year); the API and the sealed records stay UTC.
+// A fixed offset is used on purpose, so the browser's own time zone cannot shift a range.
+const TR_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+function toIsoUtc(trInputVal) {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2})?/.exec(trInputVal || '');
   if (!m) return null;
-  const iso = `${m[1]}T${m[2]}${m[3] || ':00'}Z`;
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return null;
-  return iso;
+  const d = new Date(`${m[1]}T${m[2]}${m[3] || ':00'}+03:00`);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 19) + 'Z';
+}
+
+function toTrInput(date) {
+  return new Date(date.getTime() + TR_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+// "2026-12-24T10:00:00Z" / "2026-12-24 10:00:00 UTC" -> "24.12.2026 13:00:00"; anything else is returned as is
+function trTime(value) {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(\.\d+)?(?:Z|\+00:00| UTC)$/.exec(String(value ?? ''));
+  if (!m) return value;
+  const t = new Date(`${m[1]}T${m[2]}Z`);
+  if (isNaN(t.getTime())) return value;
+  const iso = new Date(t.getTime() + TR_OFFSET_MS).toISOString();
+  return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)} ${iso.slice(11, 19)}${(m[3] || '').slice(0, 4)}`;
 }
 
 function escapeHtml(str) {
@@ -4418,8 +4417,8 @@ function renderEpochStamping(st, enabled) {
     box.innerHTML = 'Dönem (epoch) mühürleri <strong>zaman damgası almıyor</strong>. Etkinleştirildiğinde, etkinleştirme anından sonra kapanan her saatlik dönem otomatik olarak damgalanır.';
     return;
   }
-  const parts = [`<strong>Dönem damgalama:</strong> etkin${st.enabled_at ? ' (' + escapeHtml(st.enabled_at) + ' itibarıyla)' : ''}`];
-  if (st.last_stamped) parts.push(`Son damgalanan: ${escapeHtml(st.last_stamped)} · ${escapeHtml(st.last_stamped_at || '')}`);
+  const parts = [`<strong>Dönem damgalama:</strong> etkin${st.enabled_at ? ' (' + escapeHtml(trTime(st.enabled_at)) + ' itibarıyla)' : ''}`];
+  if (st.last_stamped) parts.push(`Son damgalanan: ${escapeHtml(st.last_stamped)} · ${escapeHtml(trTime(st.last_stamped_at) || '')}`);
   else parts.push('Henüz damgalanan dönem yok (ilk dönem saat sonunda kapanır).');
   if (st.last_error) parts.push(`<span style="color: var(--danger, #ef4444);">Son hata: ${escapeHtml(st.last_error)} — sonraki denemede tekrar denenecek</span>`);
   box.innerHTML = parts.join('<br>');
