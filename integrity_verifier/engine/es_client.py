@@ -561,9 +561,11 @@ class ElasticsearchClient(IElasticsearchClient):
         }
         try:
             resp = self._http_request("POST", f"{data_stream}/_count", body)
-            return resp.get("count", 0)
-        except Exception:
-            return 0
+            return int(resp["count"])
+        except ElasticsearchAccessException:
+            raise
+        except Exception as e:
+            raise ElasticsearchAccessException(f"Mühürsüz kayıt sayımı yapılamadı: {e}")
 
     def test_connection(self) -> Dict[str, Any]:
         if not self.endpoint_url:

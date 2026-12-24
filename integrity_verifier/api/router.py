@@ -28,6 +28,7 @@ from integrity_verifier.engine import listener_auth
 from integrity_verifier.engine.ingestion_manager import IngestionManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
+from integrity_verifier.engine.seal_status import SealStatusLookup
 
 
 class APIRouter:
@@ -1036,6 +1037,8 @@ class APIRouter:
             )
 
             kamusm_enabled = bool(self.kamusm_manager and self.kamusm_manager.is_enabled())
+            store = getattr(self.job_manager, "local_store", None)
+            seals = SealStatusLookup(store, self.kamusm_manager) if store else None
             hits_output = []
             for idx, hit in enumerate(results.get("hits", [])):
                 src = hit.get("_source", {})
@@ -1057,10 +1060,16 @@ class APIRouter:
                     "source": doc_source,
                     "seq": seq,
                     "payload": payload,
-                    "status": "Mühürlü"
+                    "status": "Bilinmiyor"
                 }
+                try:
+                    seal = seals.status(src.get("integrity")) if seals else {}
+                except Exception as e:      # one unreadable seal record must not hide the search results
+                    seal = {"seal_detail": f"Mühür kaydı okunamadı: {e}"}
+                hit_item["status"] = seal.get("status", "Bilinmiyor")
+                hit_item["seal_detail"] = seal.get("seal_detail", "")
                 if kamusm_enabled:
-                    hit_item["kamusm_status"] = "Mühürlü (Kamu SM)"
+                    hit_item["kamusm_status"] = seal.get("kamusm_status", "Bilinmiyor")
                 hits_output.append(hit_item)
 
             resp_payload = {

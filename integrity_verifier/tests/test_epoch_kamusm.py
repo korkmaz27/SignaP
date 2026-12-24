@@ -6,9 +6,10 @@ import tempfile
 import unittest
 
 from integrity_verifier.core.crypto import generate_keypair
-from integrity_verifier.engine.es_client import MockElasticsearchCluster
+from integrity_verifier.engine.es_client import ElasticsearchAccessException, MockElasticsearchCluster
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
 from integrity_verifier.engine.range_verifier import RangeVerificationEngine
+from integrity_verifier.engine.seal_status import SealStatusLookup
 from integrity_verifier.sealer.live import LiveSealer
 from integrity_verifier.sealer.shard import EpochAggregator
 from integrity_verifier.storage.local_store import LocalStore
@@ -63,6 +64,37 @@ class TestEpochKamuSm(unittest.TestCase):
         with open(last, "a") as f:                 # tampering with the epoch file breaks the stamp
             f.write(" ")
         self.assertEqual(self.verify().kamusm_status, "BOZULMA TESPİT EDİLDİ")
+
+    def test_search_page_shows_the_real_seal_state(self):
+        look = lambda seq, src=f"{SRC}:0": SealStatusLookup(LocalStore(self.store_dir), self.kamusm).status({"source": src, "seq": seq})
+        self.kamusm.update_config({"enabled": True, "customer_no": "1", "customer_pass": "x"})
+        self.agg.tick()
+        self.assertEqual(SealStatusLookup(LocalStore(self.store_dir)).status(None)["status"], "Mühürsüz")
+        self.assertEqual(look(5)["status"], "Mühür Bekliyor")
+        self.feed()
+        self.clock.t = HOUR + 3600 + 430
+        self.sealer.tick()
+        self.assertEqual((look(5)["status"], look(5)["kamusm_status"]), ("Mühürlü", "Damga Bekliyor"))
+        self.agg.tick()
+        self.assertEqual((look(199)["status"], look(199)["kamusm_status"]), ("Mühürlü", "Damgalı (TEST)"))
+        self.assertEqual(look(200)["status"], "Mühür Bekliyor")
+        self.assertEqual(look(1, "../x:0")["status"], "Mühürsüz")
+        eps = LocalStore(self.store_dir).list_epochs()
+        with open(LocalStore(self.store_dir)._get_epoch_path(eps[-1].epoch_id), "a") as f:
+            f.write(" ")
+        self.assertEqual(look(5)["kamusm_status"], "Damga Bozulma")
+
+    def test_unknown_unsealed_count_is_not_full_verification(self):
+        self.feed()
+        self.clock.t = HOUR + 3600 + 430
+        self.sealer.tick()
+        self.assertEqual(self.verify().status, "DOĞRULANDI")
+        def fail(*a):
+            raise ElasticsearchAccessException("403")
+        self.es.count_out_of_scope_events = fail
+        res = self.verify()
+        self.assertEqual(res.status, "KISMEN DOĞRULANDI")
+        self.assertTrue(res.errors)
 
     def test_failure_is_retried_and_history_not_stamped(self):
         self.feed()

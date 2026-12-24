@@ -151,9 +151,13 @@ class RangeVerificationEngine:
         ilm_cutoff_dt = now - timedelta(days=ilm_retention_days) if ilm_retention_days else None
 
         # 2. Check for out-of-scope events in Elasticsearch (events bypassing ingest layer)
-        out_of_scope_events = self.es_client.count_out_of_scope_events(
-            es_target, actual_start_iso, actual_end_iso
-        )
+        count_error = None
+        try:
+            out_of_scope_events = self.es_client.count_out_of_scope_events(
+                es_target, actual_start_iso, actual_end_iso
+            )
+        except ElasticsearchAccessException as e:
+            out_of_scope_events, count_error = 0, f"Mühürsüz kayıt sayımı yapılamadı: {e}"
 
         # 3. Load authorized alterations
         all_alts = self.local_store.list_alterations()
@@ -178,6 +182,9 @@ class RangeVerificationEngine:
         authorized_alterations_count = 0
         has_critical_worm_alarm = False
         all_errors: List[str] = []
+        if count_error:                         # unknown is not zero: the result can not be "fully verified"
+            access_error_count += 1
+            all_errors.append(count_error)
 
         group_index = None
         all_stored_windows = self.local_store.list_windows(source, partition)

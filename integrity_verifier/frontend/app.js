@@ -1210,11 +1210,11 @@ function renderSearchResults(hits, total, errorMsg, kamusmEnabled) {
     let kamusmCell = '';
     if (isKamusmActive) {
       let kBadge = 'badge-success';
-      let kText = hit.kamusm_status || 'Mühürlü (Kamu SM)';
+      let kText = hit.kamusm_status || 'Bilinmiyor';
       if (kText.includes('Bekliyor')) kBadge = 'badge-warning';
       else if (kText.includes('Bozulma') || kText.includes('Hata') || kText.includes('İhlal')) kBadge = 'badge-danger';
-      else if (kText.includes('Mühürsüz') || kText.includes('Kapsam Dışı')) kBadge = 'badge-neutral';
-      kamusmCell = `<td class="col-kamusm"><span class="badge ${kBadge}">${escapeHtml(kText)}</span></td>`;
+      else if (kText.includes('Mühürsüz') || kText.includes('Kapsam Dışı') || kText === 'Bilinmiyor') kBadge = 'badge-neutral';
+      kamusmCell = `<td class="col-kamusm"><span class="badge ${kBadge}" title="${escapeHtml(hit.seal_detail || '')}">${escapeHtml(kText)}</span></td>`;
     }
 
     return `
@@ -1227,7 +1227,7 @@ function renderSearchResults(hits, total, errorMsg, kamusmEnabled) {
         <td title="${escapeHtml(hit.payload || '')}" style="max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
           ${escapeHtml(hit.payload || '-')}
         </td>
-        <td><span class="badge badge-success">${escapeHtml(hit.status || 'Mühürlü')}</span></td>
+        <td><span class="badge ${hit.status === 'Mühürlü' ? 'badge-success' : (hit.status === 'Mühür Bekliyor' ? 'badge-warning' : 'badge-neutral')}" title="${escapeHtml(hit.seal_detail || '')}">${escapeHtml(hit.status || 'Bilinmiyor')}</span></td>
         ${kamusmCell}
       </tr>
     `;
