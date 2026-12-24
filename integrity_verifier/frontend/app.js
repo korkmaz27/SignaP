@@ -1559,6 +1559,15 @@ function renderResultsDashboard(jobId, res) {
   document.getElementById('resAlterations').textContent = res.authorized_alterations_count.toLocaleString();
   document.getElementById('resCorruptions').textContent = res.corrupted_count.toLocaleString();
 
+  // Why the result is only partial
+  const reasons = [];
+  if (res.out_of_scope_events_count > 0) reasons.push(`Elasticsearch'te bu aralıkta SignaP'tan geçmemiş (mühürsüz) ${res.out_of_scope_events_count.toLocaleString('tr-TR')} kayıt var. Bu sayı kaynağın bütün bölümleri içindir; mühürlü kayıtların sonucunu etkilemez.`);
+  if (res.out_of_scope_periods_count > 0) reasons.push(`${res.out_of_scope_periods_count} zaman penceresinde bu kaynak ve bölüm için hiç mühür yok.`);
+  if (res.access_error_count > 0) reasons.push(`${res.access_error_count} pencere Elasticsearch erişim hatası nedeniyle kontrol edilemedi.`);
+  const partialNotice = document.getElementById('partialReasonNotice');
+  partialNotice.style.display = reasons.length ? 'block' : 'none';
+  partialNotice.textContent = reasons.length ? 'ℹ️ ' + reasons.join(' ') : '';
+
   // Neutral unsealed notice
   const neutralNotice = document.getElementById('neutralWindowsNotice');
   if (res.unsealed_windows_count > 0 || res.expired_windows_count > 0) {
