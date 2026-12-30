@@ -25,6 +25,7 @@ const state = {
 // =============================================================================
 
 document.addEventListener('DOMContentLoaded', () => {
+  initTrDateTimeInputs();
   initTheme();
   setupEventListeners();
   setDefaultTimeRanges();
@@ -900,8 +901,8 @@ async function handleEstimateScope() {
     const card = document.getElementById('estimateCard');
     card.style.display = 'block';
 
-    document.getElementById('estWindows').textContent = data.estimated_windows.toLocaleString();
-    document.getElementById('estGroups').textContent = data.estimated_groups.toLocaleString();
+    document.getElementById('estWindows').textContent = data.estimated_windows.toLocaleString('tr-TR');
+    document.getElementById('estGroups').textContent = data.estimated_groups.toLocaleString('tr-TR');
     document.getElementById('estDuration').textContent = `${data.estimated_duration_seconds} sn`;
 
     const warningNotice = document.getElementById('estWarningNotice');
@@ -1554,10 +1555,10 @@ function renderResultsDashboard(jobId, res) {
     boundaryNotes.length > 0 ? boundaryNotes.join(' | ') : '5-dk sınırlarına tam hizalı';
 
   // Stats
-  document.getElementById('resTotalEvents').textContent = res.total_events_verified.toLocaleString();
-  document.getElementById('resTotalGroups').textContent = res.verified_groups_count.toLocaleString();
-  document.getElementById('resAlterations').textContent = res.authorized_alterations_count.toLocaleString();
-  document.getElementById('resCorruptions').textContent = res.corrupted_count.toLocaleString();
+  document.getElementById('resTotalEvents').textContent = res.total_events_verified.toLocaleString('tr-TR');
+  document.getElementById('resTotalGroups').textContent = res.verified_groups_count.toLocaleString('tr-TR');
+  document.getElementById('resAlterations').textContent = res.authorized_alterations_count.toLocaleString('tr-TR');
+  document.getElementById('resCorruptions').textContent = res.corrupted_count.toLocaleString('tr-TR');
 
   // Why the result is only partial
   const reasons = [];
@@ -2192,7 +2193,7 @@ function renderAuthProvidersTable(providers, isAdmin) {
     // Authenticated users count
     const usersCountHtml = `
       <span style="font-family: monospace; font-weight: 700; font-size: 13px; color: var(--accent-primary);">
-        ${(item.authenticated_users_count || 0).toLocaleString()}
+        ${(item.authenticated_users_count || 0).toLocaleString('tr-TR')}
       </span>
       <small style="color: var(--text-muted); font-size: 11px; margin-left: 2px;">kullanıcı</small>
     `;
@@ -3589,7 +3590,7 @@ function renderIntegrationsTable(integrations, isAdmin) {
     // Events count
     const eventsCountHtml = `
       <span style="font-family: monospace; font-weight: 700; font-size: 13px; color: var(--accent-primary);">
-        ${(item.events_received || 0).toLocaleString()}
+        ${(item.events_received || 0).toLocaleString('tr-TR')}
       </span>
       <small style="color: var(--text-muted); font-size: 11px; margin-left: 2px;">olay</small>
     `;
@@ -4238,6 +4239,130 @@ function toIsoUtc(trInputVal) {
 
 function toTrInput(date) {
   return new Date(date.getTime() + TR_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+// Date fields: the browser's own picker follows the browser language (month first on English systems), so the field and
+// the calendar are drawn here. The hidden input keeps "2026-12-30T14:20"; the user always sees "30.12.2026 14:20".
+const TR_AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const TR_GUNLER = ['Pt', 'Sa', 'Ça', 'Pe', 'Cu', 'Ct', 'Pz'];
+const ikiHane = (n) => String(n).padStart(2, '0');
+
+function isoToTrText(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || '');
+  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : '';
+}
+
+// "30.12.2026 14:20", "30/12/2026 14.20", "3.1.2026" -> "2026-12-30T14:20"; null if it is not a real date
+function trTextToIso(text) {
+  const m = /^\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?:[\sT]+(\d{1,2})[:.](\d{2}))?\s*$/.exec(text || '');
+  if (!m) return null;
+  const [gun, ay, yil, saat, dakika] = [m[1], m[2], m[3], m[4] || 0, m[5] || 0].map(Number);
+  const d = new Date(Date.UTC(yil, ay - 1, gun, saat, dakika));
+  if (d.getUTCMonth() !== ay - 1 || d.getUTCDate() !== gun || saat > 23 || dakika > 59) return null;
+  return d.toISOString().slice(0, 16);
+}
+
+function initTrDateTimeInputs() {
+  document.querySelectorAll('input[data-tr-datetime]').forEach((gizli) => {
+    const kutu = document.createElement('div');
+    kutu.className = 'tr-datetime';
+    const metin = document.createElement('input');
+    metin.type = 'text';
+    metin.id = `${gizli.id}Text`;
+    metin.className = 'form-input';
+    metin.placeholder = 'gg.aa.yyyy ss:dd';
+    metin.autocomplete = 'off';
+    metin.inputMode = 'numeric';
+    const dugme = document.createElement('button');
+    dugme.type = 'button';
+    dugme.className = 'tr-datetime-btn';
+    dugme.textContent = '📅';
+    dugme.setAttribute('aria-label', 'Takvimi aç');
+    dugme.setAttribute('aria-expanded', 'false');
+    const takvim = document.createElement('div');
+    takvim.className = 'tr-datetime-pop';
+    takvim.hidden = true;
+    const etiket = document.querySelector(`label[for="${gizli.id}"]`);
+    if (etiket) etiket.htmlFor = metin.id;
+    gizli.after(kutu);
+    kutu.append(metin, dugme, takvim);
+
+    // Existing code reads and writes gizli.value; writes must show up in the visible field
+    const asil = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    Object.defineProperty(gizli, 'value', {
+      get() { return asil.get.call(this); },
+      set(v) { asil.set.call(this, v); metin.value = isoToTrText(v); }
+    });
+
+    let yil, ay;
+    const kapat = () => { takvim.hidden = true; dugme.setAttribute('aria-expanded', 'false'); };
+    const oku = () => {
+      if (!metin.value.trim()) { gizli.value = ''; return true; }
+      const iso = trTextToIso(metin.value);
+      if (iso) { gizli.value = iso; return true; }
+      showToast(`Geçersiz tarih: "${metin.value}". Örnek: 30.12.2026 14:20`, 'error');
+      metin.value = isoToTrText(gizli.value);
+      return false;
+    };
+    const el = (ad, sinif, yazi) => { const e = document.createElement(ad); if (sinif) e.className = sinif; if (yazi !== undefined) e.textContent = yazi; return e; };
+
+    const ciz = () => {
+      const deger = gizli.value || toTrInput(new Date());
+      const bugun = toTrInput(new Date()).slice(0, 10);
+      const ust = el('div', 'tr-datetime-head');
+      const git = (fark, yazi, ad) => {
+        const b = el('button', 'tr-datetime-nav', yazi);
+        b.type = 'button';
+        b.setAttribute('aria-label', ad);
+        b.onclick = () => { const d = new Date(Date.UTC(yil, ay + fark, 1)); yil = d.getUTCFullYear(); ay = d.getUTCMonth(); ciz(); };
+        return b;
+      };
+      ust.append(git(-1, '‹', 'Önceki ay'), el('strong', '', `${TR_AYLAR[ay]} ${yil}`), git(1, '›', 'Sonraki ay'));
+      const izgara = el('div', 'tr-datetime-grid');
+      TR_GUNLER.forEach((g) => izgara.append(el('span', 'tr-datetime-dow', g)));
+      const bosluk = (new Date(Date.UTC(yil, ay, 1)).getUTCDay() + 6) % 7;     // the week starts on Monday
+      for (let i = 0; i < bosluk; i++) izgara.append(el('span'));
+      const son = new Date(Date.UTC(yil, ay + 1, 0)).getUTCDate();
+      for (let g = 1; g <= son; g++) {
+        const gunIso = `${yil}-${ikiHane(ay + 1)}-${ikiHane(g)}`;
+        const b = el('button', 'tr-datetime-day', g);
+        b.type = 'button';
+        if (gunIso === bugun) b.classList.add('today');
+        if (gunIso === deger.slice(0, 10) && gizli.value) { b.classList.add('selected'); b.setAttribute('aria-pressed', 'true'); }
+        b.onclick = () => { gizli.value = `${gunIso}T${(gizli.value || deger).slice(11, 16)}`; ciz(); };
+        izgara.append(b);
+      }
+      const alt = el('div', 'tr-datetime-time');
+      const secim = (ust2, simdi, ad, yaz) => {
+        const s = el('select', 'form-select');
+        s.setAttribute('aria-label', ad);
+        for (let i = 0; i < ust2; i++) s.append(new Option(ikiHane(i), ikiHane(i), false, ikiHane(i) === simdi));
+        s.onchange = () => { gizli.value = yaz(s.value, gizli.value || deger); };
+        return s;
+      };
+      const tamam = el('button', 'btn btn-primary', 'Tamam');
+      tamam.type = 'button';
+      tamam.onclick = () => { kapat(); dugme.focus(); };
+      alt.append(secim(24, deger.slice(11, 13), 'Saat', (v, o) => `${o.slice(0, 11)}${v}:${o.slice(14, 16)}`), el('span', '', ':'),
+        secim(60, deger.slice(14, 16), 'Dakika', (v, o) => `${o.slice(0, 14)}${v}`), tamam);
+      takvim.replaceChildren(ust, izgara, alt);
+    };
+
+    dugme.onclick = () => {
+      if (!takvim.hidden) { kapat(); return; }
+      oku();
+      const d = gizli.value || toTrInput(new Date());
+      yil = Number(d.slice(0, 4));
+      ay = Number(d.slice(5, 7)) - 1;
+      ciz();
+      takvim.hidden = false;
+      dugme.setAttribute('aria-expanded', 'true');
+    };
+    metin.addEventListener('change', oku);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !takvim.hidden) { kapat(); dugme.focus(); } });
+    // composedPath: the clicked day button is already replaced when this runs
+    document.addEventListener('mousedown', (e) => { if (!takvim.hidden && !e.composedPath().includes(kutu)) kapat(); });
+  });
 }
 
 // "2026-12-24T10:00:00Z" / "2026-12-24 10:00:00 UTC" -> "24.12.2026 13:00:00"; anything else is returned as is

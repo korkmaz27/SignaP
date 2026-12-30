@@ -535,6 +535,31 @@ body {
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
 }
 
+/* Date and time field, always dd.mm.yyyy hh:mm */
+.tr-datetime { position: relative; }
+.tr-datetime .form-input { padding-right: 42px; font-variant-numeric: tabular-nums; }
+.tr-datetime-btn {
+  position: absolute; top: 1px; right: 1px; width: 38px; height: calc(100% - 2px);
+  border: 0; background: none; cursor: pointer; font-size: 15px; border-radius: var(--radius-sm);
+}
+.tr-datetime-btn:hover, .tr-datetime-nav:hover, .tr-datetime-day:hover { background: var(--bg-subtle); }
+.tr-datetime-btn:focus-visible, .tr-datetime-nav:focus-visible, .tr-datetime-day:focus-visible { outline: 2px solid var(--border-focus); }
+.tr-datetime-pop {
+  position: absolute; z-index: 60; top: calc(100% + 4px); right: 0; width: 284px; max-width: 100%; padding: 12px;
+  background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.tr-datetime-pop[hidden] { display: none; }
+.tr-datetime-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 14px; }
+.tr-datetime-nav, .tr-datetime-day { border: 0; background: none; color: inherit; cursor: pointer; border-radius: 6px; height: 32px; }
+.tr-datetime-nav { width: 32px; font-size: 20px; line-height: 1; }
+.tr-datetime-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; font-size: 13px; }
+.tr-datetime-dow { color: var(--text-secondary); font-size: 11px; font-weight: 600; padding: 4px 0; }
+.tr-datetime-day.today { box-shadow: inset 0 0 0 1px var(--border-focus); }
+.tr-datetime-day.selected { background: #2563eb; color: #fff; font-weight: 600; }
+.tr-datetime-time { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.tr-datetime-time .form-select { width: auto; flex: 1; padding: 6px; }
+
 /* Buttons */
 .btn {
   display: inline-flex;
