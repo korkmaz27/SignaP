@@ -43,5 +43,7 @@ Kibana'dan yönetilen hatlar (Central Pipeline Management) ve `config.string` de
 Sıra: `hazirlik`, `es-hazirla`, `deneme hepsi`, `plan otomatik`, `uygula`.
 
 ## Durum
-`eck/` kaynak listeli mod sahada çalışıyor. `sunucu/`, ECK otomatik modu, `plan-hiz` ve ikinci mühür şeridi birim testlerinden ve Logstash'in kendi
-dilbilgisinden geçti; **gerçek Logstash'te denenmeden müşteride kullanılmamalı.**
+- `sunucu/`: laboratuvarda gerçek Logstash ve Elasticsearch ile denendi (30.12.2026): kurulum, tanımsız yeni tür, normal indeks kopyası, geri alma,
+  yeniden kurulum; 1000'er logda kayıp yok. **Denenmeyenler:** yüksek yük, `elastic_agent` girdisi olan bir hat, SignaP'ın uzun süre kapalı kalması.
+- `eck/`: kaynak listeli mod sahada çalışıyor. Otomatik mod, `plan-hiz` ve ikinci mühür şeridi gerçek ortamda henüz denenmedi;
+  önce `deneme-otomatik` / `deneme-hiz` çalıştırın.
