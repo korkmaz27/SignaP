@@ -72,7 +72,8 @@ def ekle(dosyalar, hatlar, serit, message_yeter=False):
                 continue
             m, no = temiz[y], "h%d" % (len(hedefler) + 1)
             tur, neden = tur_belirle(ek)
-            h = {"no": no, "tur": tur, "neden": neden, "yol": y, "satir": m.count("\n", 0, ek.bas) + 1,
+            h = {"no": no, "tur": tur, "neden": neden, "yol": y, "satir": m.count("\n", 0, ek.bas) + 1, "ayar": {a: v[0] for a, v in ek.ayar.items()},
+                 "agent": any(e.ad in ("elastic_agent", "beats") for x in okunan.values() for e in x if e.bolum == "input"),
                  "muhurlu": es_blok(m, ek, ['data_stream => "false"', 'index => "%{[data_stream][type]}-%{[data_stream][dataset]}-%{[data_stream][namespace]}"',
                                             'action => "create"', 'document_id => "%{[integrity][source]}:%{[integrity][seq]}"',
                                             "manage_template => false", "ilm_enabled => false"]),

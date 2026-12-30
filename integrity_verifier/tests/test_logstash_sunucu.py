@@ -147,6 +147,13 @@ class KurulumTest(unittest.TestCase):
                 if self.path.startswith("/_node"):
                     ids = re.findall(r"pipeline\.id: (\S+)", test.o("etc/pipelines.yml"))
                     b = {"pipelines": {i: {"events": {"in": 1}, "queue": {"events_count": 0}} for i in ids if not (os.path.exists(t + "/bozuk") and i == "signap-es-1")}}
+                elif "_has_privileges" in self.path:
+                    g = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["index"][0]
+                    b = {"index": {n: {p: n not in test.yasak and not n.startswith(".") for p in g["privileges"]} for n in g["names"]}}
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(b).encode())
+                    return
                 else:
                     b = {"sealing": {"partitions": test.bolumler}}
                 self.send_response(200 if self.command == "GET" or self.headers.get("Authorization") == "Bearer TOK" else 401)
@@ -156,7 +163,7 @@ class KurulumTest(unittest.TestCase):
 
             def log_message(self, *a):
                 pass
-        self.bolumler = []
+        self.bolumler, self.yasak = [], set()
         s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=s.serve_forever, daemon=True).start()
         self.addCleanup(s.server_close)
@@ -234,6 +241,21 @@ class KurulumTest(unittest.TestCase):
         self.assertIn("kotu ayar", c)
         self.assertEqual(self.agac(), self.once)
         self.assertFalse(os.path.exists(self.t + "/servis"))
+
+    def test_missing_write_privilege_stops_install(self):
+        es = 'hosts => ["http://127.0.0.1:%d"] user => "ls" password => "${YOLYOK:p}"' % self.port
+        self.y("etc/conf.d/10-agent.conf", AGENT.replace('hosts => ["https://es:9200"]', es).replace('password => "a}b#\\"c"', ""))
+        self.y("etc/conf.d/20-syslog.conf", SYSLOG.replace('hosts => "https://es:9200"', es))
+        once = self.agac()
+        self.yasak = {"logs-fw_ham-default"}
+        kod, c = self.kur("kur")
+        self.assertNotEqual(kod, 0)
+        self.assertIn("yok: logs-fw_ham-default", c)
+        self.assertIn(".logs-endpoint", c)
+        self.assertEqual(self.agac(), once)
+        self.yasak = set()
+        kod, c = self.kur("kur")
+        self.assertEqual(kod, 0, c)
 
     def test_refusals(self):
         self.assertIn("vazgeçildi", self.kur("kur", "hayir\n")[1])

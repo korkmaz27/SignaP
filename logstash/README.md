@@ -30,6 +30,9 @@ Her Logstash sunucusunda, **tek tek**:
 | Data stream'e yazıyor | Kayıt aynı akışa numaralı yazılır ve doğrudan mühürlenir |
 | Normal indekse yazıyor, kendi `document_id`'si ya da `pipeline`'ı var | Çıktıya dokunulmaz; ham kopya `logs-<ad>_ham-default` akışında mühürlenir (ek disk) |
 
+Logstash'in Elasticsearch kullanıcısı `logs-*` akışlarına (`_ham` dahil) ve Elastic Defend varsa `.logs-endpoint.*` akışlarına yazabilmelidir (`create_doc`, `auto_configure`).
+Yetki eksikse Logstash o kaydı sonsuza kadar yeniden dener ve hat durur; `kur` bunu kurmadan önce denetler.
+
 Yeni bir **tür** ya da **sunucu** eklenince hiçbir şey yapmak gerekmez. Yeni bir **hat ya da elasticsearch çıktısı** eklenince `./kur.sh plan` ve `./kur.sh kur` yeniden çalıştırılır.
 Kibana'dan yönetilen hatlar (Central Pipeline Management) ve `config.string` desteklenmez; araç bunları görünce durur.
 

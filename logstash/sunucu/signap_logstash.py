@@ -227,6 +227,49 @@ def es_hazirla():
     print("SONUÇ: " + ("uyarıları giderin" if s else "integrity alanları hazır"))
 
 
+def duz(v):
+    """Ayar değeri -> metin; ${DEGISKEN} ortamdan çözülür. Çözülemezse (Logstash keystore) None"""
+    v = re.sub(r"^\[\s*|\s*,?\s*\]$", "", v or "").strip()
+    e = re.match(r'"((?:\\"|[^"])*)"|\'((?:\\\'|[^\'])*)\'|([^\s,]+)', v)
+    if not e:
+        return None
+    v = next(x for x in e.groups() if x is not None)
+    v = re.sub(r"\$\{(\w+)(?::([^}]*))?\}", lambda m: os.environ.get(m.group(1), m.group(2) if m.group(2) is not None else "\0"), v)
+    return None if "\0" in v else v
+
+
+def yetki(hedef, bak):
+    """Yetki eksikse Elasticsearch 403 verir, Logstash o kaydı SONSUZA KADAR yeniden dener ve bütün hat durur. Kurmadan önce sorulur."""
+    for h in hedef:
+        y, t = h["ayar"], h["tur"]
+        yer = "%s:%d" % (h["yol"], h["satir"])
+        url, kul, par, key = [duz(y.get(x)) for x in ("hosts", "user", "password", "api_key")]
+        if not url or not (key or (kul and par)):
+            print("  [UYARI] %s: Elasticsearch yetkisi denetlenemedi (adres ya da parola ayardan okunamadı). create_doc ve auto_configure yetkisini elle doğrulayın" % yer)
+            continue
+        url = (url if "://" in url else "https://" + url).rstrip("/")
+        b = {"Authorization": "ApiKey " + base64.b64encode(key.encode()).decode() if key else "Basic " + base64.b64encode(("%s:%s" % (kul, par)).encode()).decode()}
+        ca = duz(y.get("ssl_certificate_authorities") or y.get("cacert"))
+        if t[0] == "kopya":
+            ad = re.sub(r"%\{[^}]*\}", "x", t[1]).lower()
+            ist = ["logs-%s_ham-default" % (re.sub(r"[^a-z0-9_.]+", "_", ad).strip("_.") or "diger")]
+        else:
+            ist = ["logs-signapyetki-default", "logs-signapyetki_ham-default"] + ([".logs-endpoint.diagnostic.collection-default", ".logs-endpoint.action.responses-default"] if h["agent"] else [])
+        try:
+            kod, r = iste(url + "/_security/user/_has_privileges", "POST", {"index": [{"names": ist, "privileges": ["create_doc", "auto_configure"]}]}, b, ca if ca and os.path.exists(ca) else None)
+        except (OSError, ValueError) as x:
+            kod, r = 0, {"error": {"reason": str(x)}}
+        if kod != 200:
+            print("  [UYARI] %s: Elasticsearch yetkisi denetlenemedi (HTTP %s)" % (yer, kod))
+            continue
+        eksik = sorted(i for i, p in r.get("index", {}).items() if not all(p.values()))
+        gizli = [i for i in eksik if i.startswith(".")]
+        if gizli:
+            print("  [UYARI] %s: '%s' kullanıcısı .logs-endpoint.* akışlarına yazamıyor. Elastic Defend kullanılıyorsa hat DURUR; kullanıcının rolüne ekleyin" % (yer, kul or "api_key"))
+        eksik = [i for i in eksik if i not in gizli]
+        bak(not eksik, "%s: Elasticsearch yazma yetkisi var" % yer, "%s: '%s' kullanıcısının yazma yetkisi (create_doc, auto_configure) yok: %s. Bu haliyle kurulursa log akışı durur" % (yer, kul or "api_key", ", ".join(eksik)))
+
+
 def token_al(a):
     t = []
     for p in a["portlar"].split(","):
@@ -236,7 +279,7 @@ def token_al(a):
     return t
 
 
-def kontrol(a, tok=None):
+def kontrol(a, tok=None, hedef=()):
     hata = []
 
     def bak(ok, iyi, kotu):
@@ -252,6 +295,7 @@ def kontrol(a, tok=None):
     bos, ger = shutil.disk_usage(d).free // 2 ** 30, a["serit"] * (1 + a["es_gb"] + a["seal_gb"])
     kurulu = os.path.isdir(LS + "/signap")
     bak(kurulu or bos > ger, "disk: %d GB boş, SignaP kuyrukları en çok %d GB" % (bos, ger), "disk: %d GB boş, SignaP kuyrukları %d GB isteyebilir" % (bos, ger))
+    yetki(hedef, bak)
     if not os.path.exists(crt):
         return hata
     benim = {a["sunucu_no"] * 10 + s for s in range(a["serit"])}
@@ -350,10 +394,10 @@ def geri_yukle(y):
 def kur():
     a = ayar()
     tok = token_al(a)
-    print("== Kontrol")
-    if kontrol(a, tok):
-        dur("önce [HATA] satırlarını giderin; hiçbir şey değiştirilmedi")
     h, eski, yeni, hedef, d, py = hazirla(a)
+    print("== Kontrol")
+    if kontrol(a, tok, hedef):
+        dur("önce [HATA] satırlarını giderin; hiçbir şey değiştirilmedi")
     print("== Mühürlenecek Elasticsearch çıktıları")
     ozet(hedef)
     d = {k: re.sub(r"__TOKEN_(\d+)__", lambda e: tok[int(e.group(1))], v) for k, v in d.items()}
