@@ -1,0 +1,37 @@
+Kibana > Dev Tools'ta, Elasticsearch yöneticisi çalıştırır. <...> alanlarını doldurun.
+
+# 1) Saklama politikası. DİKKAT: silme (delete) aşaması bilerek YOK. Saklama süresini kurum belirler;
+#    belirlemezse disk dolana kadar büyür. SignaP silinmiş aralığı doğrulayamaz.
+PUT _ilm/policy/signap-logs
+{ "policy": { "phases": { "hot": { "actions": { "rollover": { "max_primary_shard_size": "50gb", "max_age": "1d" } } } } } }
+
+# 2) Index şablonu. replica 1 AÇIK. number_of_shards = sıcak (hot) veri node'u sayısı.
+PUT _index_template/signap-audit
+{
+  "index_patterns": ["logs-signap.*-*"], "data_stream": {}, "priority": 500,
+  "template": {
+    "settings": { "index.lifecycle.name": "signap-logs", "index.mode": "standard", "number_of_shards": 4,
+                  "number_of_replicas": 1, "refresh_interval": "30s",
+                  "index.mapping.ignore_malformed": true, "index.mapping.total_fields.ignore_dynamic_beyond_limit": true },
+    "mappings": {
+      "dynamic_templates": [ { "strings_as_keyword": { "match_mapping_type": "string", "mapping": { "type": "keyword", "ignore_above": 1024 } } } ],
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "message": { "type": "match_only_text" },
+        "integrity": { "properties": { "source": { "type": "keyword" }, "seq": { "type": "long" } } },
+        "source": { "properties": { "ip": { "type": "ip" } } },
+        "event": { "properties": { "original": { "type": "keyword", "index": false, "doc_values": false } } }
+      } } } }
+
+#    ignore_malformed: hatalı bir alan (ör. boş IP) yüzünden ES logu REDDETMESİN; reddederse mühürlü log ES'te eksik kalır.
+
+# 3) (Mevcut logstash_writer kullanılacaksa ATLAYIN; kur.sh kontrol yetkisini sınar) Logstash için sadece EKLEME yetkili kullanıcı (değiştiremez, silemez)
+PUT _security/role/signap_writer
+{ "cluster": ["monitor"], "indices": [ { "names": ["logs-signap.*-*"], "privileges": ["create_doc", "auto_configure", "view_index_metadata"] } ] }
+PUT _security/user/signap_writer
+{ "password": "<UZUN-PAROLA: çift tırnak ve ters bölü olmasın>", "roles": ["signap_writer"] }
+
+# 4) SignaP için SALT OKUNUR API anahtarı (çıktıdaki "encoded" değeri SignaP > Ayarlar > Elasticsearch'e girilir)
+POST _security/api_key
+{ "name": "signap-okuma", "role_descriptors": { "signap_reader": { "cluster": ["monitor"],
+  "indices": [ { "names": ["logs-signap.*-*"], "privileges": ["read", "view_index_metadata", "monitor"] } ] } } }

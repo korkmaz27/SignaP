@@ -24,9 +24,12 @@ from integrity_verifier.api.auth import AuthManager, User
 from integrity_verifier.api.job_manager import JobManager
 from integrity_verifier.reports.syslog_forwarder import SyslogForwarder
 from integrity_verifier.reports.ntp_client import NTPManager
+from integrity_verifier.engine import listener_auth
 from integrity_verifier.engine.ingestion_manager import IngestionManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
+from integrity_verifier.engine.seal_status import SealStatusLookup
+from integrity_verifier.core.raw_text import raw_event_text
 
 
 class APIRouter:
@@ -40,7 +43,8 @@ class APIRouter:
         ingestion_manager: Optional[IngestionManager] = None,
         es_client: Optional[Any] = None,
         proxy_manager: Optional[ProxyManager] = None,
-        kamusm_manager: Optional[KamuSmManager] = None
+        kamusm_manager: Optional[KamuSmManager] = None,
+        demo_mode: Optional[bool] = None
     ):
         self.auth_manager = auth_manager
         self.job_manager = job_manager
@@ -51,6 +55,11 @@ class APIRouter:
         else:
             from integrity_verifier.engine.es_client import MockElasticsearchCluster
             self.es_client = MockElasticsearchCluster()
+        # Demo mode keeps the in-memory mock when no real Elasticsearch is configured.
+        # Otherwise (production) a missing/broken connection makes every verification fail.
+        from integrity_verifier.engine.es_client import MockElasticsearchCluster as _Mock
+        self.demo_mode = isinstance(self.es_client, _Mock) if demo_mode is None else bool(demo_mode)
+        self.es_client_error: Optional[str] = None
 
         if syslog_forwarder:
             self.syslog_forwarder = syslog_forwarder
@@ -100,17 +109,30 @@ class APIRouter:
         self.es_settings = self._load_elasticsearch_settings()
         self._sync_es_client_from_settings()
 
+    def _set_es_client(self, client) -> None:
+        self.es_client = client
+        if getattr(self.job_manager, "engine", None):
+            self.job_manager.engine.es_client = client
+
     def _sync_es_client_from_settings(self) -> None:
+        from integrity_verifier.engine.es_client import (
+            ElasticsearchClient, MockElasticsearchCluster, UnconfiguredElasticsearchClient)
         is_enabled = bool(self.es_settings.get("enabled", False))
         endpoint = str(self.es_settings.get("endpoint", "")).strip()
         if not (is_enabled and endpoint):
+            if self.demo_mode:
+                if not isinstance(self.es_client, MockElasticsearchCluster):
+                    self._set_es_client(MockElasticsearchCluster())
+                self.es_client_error = None
+            else:
+                self.es_client_error = "Elasticsearch bağlantısı etkin değil (Elasticsearch Entegrasyonu ayarı)."
+                self._set_es_client(UnconfiguredElasticsearchClient(self.es_client_error))
             return
         auth_type = self.es_settings.get("auth_type", "api_key")
         api_key = self.es_settings.get("api_key") if auth_type == "api_key" else None
         username = self.es_settings.get("username") if auth_type == "basic" else None
         password = self.es_settings.get("password") if auth_type == "basic" else None
         try:
-            from integrity_verifier.engine.es_client import ElasticsearchClient
             timeout = int(self.es_settings.get("timeout_seconds") or 10)
             ssl_verify = bool(self.es_settings.get("ssl_verify", True))
             new_client = ElasticsearchClient(
@@ -122,11 +144,20 @@ class APIRouter:
                 ssl_verify=ssl_verify,
                 proxy_manager=self.proxy_manager
             )
-            self.es_client = new_client
-            if getattr(self.job_manager, "engine", None):
-                self.job_manager.engine.es_client = new_client
-        except Exception:
-            pass
+            self._set_es_client(new_client)
+            self.es_client_error = None
+        except Exception as exc:
+            # Never fall back silently: verifications must fail while the client is broken.
+            self.es_client_error = f"Elasticsearch istemcisi oluşturulamadı: {exc}"
+            self._set_es_client(UnconfiguredElasticsearchClient(self.es_client_error))
+
+    def es_client_mode(self) -> str:
+        from integrity_verifier.engine.es_client import ElasticsearchClient, MockElasticsearchCluster
+        if isinstance(self.es_client, ElasticsearchClient):
+            return "elasticsearch"
+        if isinstance(self.es_client, MockElasticsearchCluster):
+            return "demo-mock"
+        return "unconfigured"
 
     def _load_s3_settings(self) -> Dict[str, Any]:
         defaults = {
@@ -366,6 +397,19 @@ class APIRouter:
             return self._handle_test_ntp(current_user, json_data)
 
         # Data Ingestion Settings (Kafka & Logstash)
+        if method == "GET" and path == "/api/settings/ingestion/tls-certificate":
+            # Public certificate of the Logstash listeners (CA for Logstash's http output); no secrets.
+            sup = getattr(self.ingestion_manager, "shard_supervisor", None)
+            crt = os.path.join(sup.tls_dir, "listener.crt") if sup else ""
+            if not crt or not os.path.exists(crt):
+                return 404, {"Content-Type": "application/json"}, json.dumps(
+                    {"error": "TLS sertifikası henüz yok: bir Logstash entegrasyonunda TLS'yi etkinleştirin."},
+                    ensure_ascii=False).encode("utf-8")
+            with open(crt, "rb") as f:
+                pem = f.read()
+            return 200, {"Content-Type": "application/x-pem-file",
+                         "Content-Disposition": 'attachment; filename="signap-listener.crt"'}, pem
+
         if method == "GET" and path == "/api/settings/ingestion":
             return self._handle_get_ingestion_settings()
 
@@ -375,6 +419,10 @@ class APIRouter:
         # Multi-Integration Management Routes
         if method == "POST" and path == "/api/settings/ingestion/integrations":
             return self._handle_add_ingestion_integration(current_user, json_data)
+
+        if method in ("GET", "POST") and path.startswith("/api/settings/ingestion/integrations/") and path.endswith("/token"):
+            integration_id = path[len("/api/settings/ingestion/integrations/"): -len("/token")]
+            return self._handle_ingestion_token(current_user, method, integration_id, json_data)
 
         if (method in ["PUT", "POST"]) and path.startswith("/api/settings/ingestion/integrations/") and not path.endswith("/test") and not path.endswith("/toggle"):
             integration_id = path[len("/api/settings/ingestion/integrations/"):]
@@ -433,6 +481,12 @@ class APIRouter:
         if method == "GET" and path == "/api/verification/jobs":
             jobs = self.job_manager.list_jobs()
             return 200, {"Content-Type": "application/json"}, json.dumps(jobs, ensure_ascii=False).encode("utf-8")
+
+        if method == "GET" and path == "/api/verification/sources":
+            store = getattr(self.job_manager, "local_store", None)
+            sources = store.list_sources() if store is not None else {}
+            body = {"sources": [{"source": s, "partitions": p} for s, p in sources.items()]}
+            return 200, {"Content-Type": "application/json"}, json.dumps(body, ensure_ascii=False).encode("utf-8")
 
         if method == "POST" and path == "/api/verification/estimate":
             return self._handle_estimate(json_data)
@@ -745,10 +799,8 @@ class APIRouter:
                 context.verify_mode = ssl.CERT_NONE
 
             handlers: List[Any] = [urllib.request.HTTPSHandler(context=context)]
-            if self.proxy_manager and hasattr(self.proxy_manager, "is_enabled") and self.proxy_manager.is_enabled():
-                proxy_url = self.proxy_manager.get_proxy_url()
-                if proxy_url:
-                    handlers.append(urllib.request.ProxyHandler({'http': proxy_url, 'https': proxy_url}))
+            if self.proxy_manager and hasattr(self.proxy_manager, "urllib_handler"):
+                handlers.append(self.proxy_manager.urllib_handler(test_url))
 
             opener = urllib.request.build_opener(*handlers)
             req = urllib.request.Request(test_url, method="HEAD", headers={
@@ -824,6 +876,8 @@ class APIRouter:
 
     def _handle_get_elasticsearch_settings(self) -> Tuple[int, Dict[str, str], bytes]:
         res = self._masked_elasticsearch_settings()
+        res["active_client"] = self.es_client_mode()
+        res["active_client_error"] = self.es_client_error
         return 200, {"Content-Type": "application/json"}, json.dumps(res, ensure_ascii=False).encode("utf-8")
 
     def _handle_update_elasticsearch_settings(self, user: User, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
@@ -838,12 +892,24 @@ class APIRouter:
 
         is_enabled = bool(self.es_settings.get("enabled", True))
         self.es_settings["enabled"] = is_enabled
-        self.es_settings["status"] = "CONNECTED" if is_enabled else "DISABLED"
         self.es_settings["last_checked"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self._save_elasticsearch_settings()
         self._sync_es_client_from_settings()
+        # Status reflects a real connection test, not just the "enabled" switch.
+        if not is_enabled:
+            self.es_settings["status"] = "DISABLED"
+        else:
+            try:
+                probe = self.es_client.test_connection()
+            except Exception as exc:
+                probe = {"success": False, "error": str(exc)}
+            self.es_settings["status"] = "CONNECTED" if probe.get("success") else "ERROR"
+            self.es_settings["last_error"] = None if probe.get("success") else (probe.get("error") or probe.get("message"))
+        self._save_elasticsearch_settings()
 
-        return 200, {"Content-Type": "application/json"}, json.dumps(self._masked_elasticsearch_settings(), ensure_ascii=False).encode("utf-8")
+        res = self._masked_elasticsearch_settings()
+        res["active_client"] = self.es_client_mode()
+        res["active_client_error"] = self.es_client_error
+        return 200, {"Content-Type": "application/json"}, json.dumps(res, ensure_ascii=False).encode("utf-8")
 
     def _handle_test_elasticsearch(self, current_user: User, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
         denied = self._require_admin(current_user, "Yalnizca yoneticiler Elasticsearch baglantisini sinayabilir")
@@ -972,6 +1038,8 @@ class APIRouter:
             )
 
             kamusm_enabled = bool(self.kamusm_manager and self.kamusm_manager.is_enabled())
+            store = getattr(self.job_manager, "local_store", None)
+            seals = SealStatusLookup(store, self.kamusm_manager) if store else None
             hits_output = []
             for idx, hit in enumerate(results.get("hits", [])):
                 src = hit.get("_source", {})
@@ -979,10 +1047,10 @@ class APIRouter:
                 offset = src.get("_offset", idx)
                 timestamp = src.get("@timestamp") or src.get("logappend_time", "N/A")
                 doc_source = src.get("integrity", {}).get("source", source if source != "*" else hit_index)
-                seq = src.get("integrity", {}).get("seq", offset)
+                seq = src.get("integrity", {}).get("seq")     # None: never passed through SignaP
                 
                 if can_view_content:
-                    payload = src.get("event", {}).get("original") or json.dumps(src.get("event", src), ensure_ascii=False)
+                    payload = raw_event_text(src) or json.dumps(src.get("event", src), ensure_ascii=False)
                 else:
                     payload = "[Gizlenmis Olay Icerigi - Yetki Yok]"
 
@@ -993,15 +1061,22 @@ class APIRouter:
                     "source": doc_source,
                     "seq": seq,
                     "payload": payload,
-                    "status": "Mühürlü"
+                    "status": "Bilinmiyor"
                 }
+                try:
+                    seal = seals.status(src.get("integrity")) if seals else {}
+                except Exception as e:      # one unreadable seal record must not hide the search results
+                    seal = {"seal_detail": f"Mühür kaydı okunamadı: {e}"}
+                hit_item["status"] = seal.get("status", "Bilinmiyor")
+                hit_item["seal_detail"] = seal.get("seal_detail", "")
                 if kamusm_enabled:
-                    hit_item["kamusm_status"] = "Mühürlü (Kamu SM)"
+                    hit_item["kamusm_status"] = seal.get("kamusm_status", "Bilinmiyor")
                 hits_output.append(hit_item)
 
             resp_payload = {
                 "success": True,
                 "total": results.get("total", len(hits_output)),
+                "total_is_lower_bound": bool(results.get("total_is_lower_bound")),
                 "returned": len(hits_output),
                 "index": target_index,
                 "query": query_text,
@@ -1107,7 +1182,7 @@ class APIRouter:
         if not ok:
             status_code = 403 if "Yetkisiz" in (err or "") else 400
             return status_code, {"Content-Type": "application/json"}, json.dumps({"error": err or "Entegrasyon eklenemedi"}, ensure_ascii=False).encode("utf-8")
-        return 201, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": item}, ensure_ascii=False).encode("utf-8")
+        return 201, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": listener_auth.public_view(item)}, ensure_ascii=False).encode("utf-8")
 
     def _handle_update_ingestion_integration(self, user: User, integration_id: str, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
         if not self.ingestion_manager:
@@ -1116,7 +1191,7 @@ class APIRouter:
         if not ok:
             status_code = 403 if "Yetkisiz" in (err or "") else 400
             return status_code, {"Content-Type": "application/json"}, json.dumps({"error": err or "Entegrasyon guncellenemedi"}, ensure_ascii=False).encode("utf-8")
-        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": item}, ensure_ascii=False).encode("utf-8")
+        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": listener_auth.public_view(item)}, ensure_ascii=False).encode("utf-8")
 
     def _handle_delete_ingestion_integration(self, user: User, integration_id: str) -> Tuple[int, Dict[str, str], bytes]:
         if not self.ingestion_manager:
@@ -1135,7 +1210,29 @@ class APIRouter:
         if not ok:
             status_code = 403 if "Yetkisiz" in (err or "") else 400
             return status_code, {"Content-Type": "application/json"}, json.dumps({"error": err or "Durum degistirilemedi"}, ensure_ascii=False).encode("utf-8")
-        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": item}, ensure_ascii=False).encode("utf-8")
+        return 200, {"Content-Type": "application/json"}, json.dumps({"success": True, "integration": listener_auth.public_view(item)}, ensure_ascii=False).encode("utf-8")
+
+    def _handle_ingestion_token(self, user: User, method: str, integration_id: str,
+                                data: Optional[Dict[str, Any]]) -> Tuple[int, Dict[str, str], bytes]:
+        """GET shows, POST renews the access token of a Logstash listener. Both are admin-only and audited."""
+        headers = {"Content-Type": "application/json", "Cache-Control": "no-store"}
+        data = data or {}
+        if method == "GET":
+            event = "LISTENER_TOKEN_VIEWED"
+            ok, err, info = self.ingestion_manager.get_token(integration_id, user.roles)
+        else:
+            event = "LISTENER_TOKEN_ROTATED"
+            ok, err, info = self.ingestion_manager.rotate_token(
+                integration_id, user.roles, token=str(data.get("token") or ""),
+                revoke_previous=bool(data.get("revoke_previous")))
+        audit = getattr(self.job_manager, "audit_logger", None)
+        if audit is not None:
+            audit.log_listener_token(event, user.username, integration_id, (info or {}).get("name"),
+                                     "OK" if ok else "REDDEDİLDİ")
+        if not ok:
+            code = 403 if "Yetkisiz" in (err or "") else (404 if "bulunamadı" in (err or "") else 400)
+            return code, headers, json.dumps({"error": err}, ensure_ascii=False).encode("utf-8")
+        return 200, headers, json.dumps({"success": True, **info}, ensure_ascii=False).encode("utf-8")
 
     def _handle_test_ingestion_integration(self, current_user: User, integration_id: str) -> Tuple[int, Dict[str, str], bytes]:
         denied = self._require_admin(current_user, "Yalnizca yoneticiler entegrasyon baglantisini sinayabilir")
@@ -1186,7 +1283,19 @@ class APIRouter:
         resp["remaining_credit"] = cfg.get("last_known_credit")
         resp["credit"] = cfg.get("last_known_credit")
         resp["last_checked"] = cfg.get("last_credit_check")
+        resp["epoch_stamping"] = self._epoch_stamping_status()
         return 200, {"Content-Type": "application/json"}, json.dumps(resp, ensure_ascii=False).encode("utf-8")
+
+    def _epoch_stamping_status(self) -> Dict[str, Any]:
+        """Progress of the epoch aggregator's Kamu SM timestamping (written by EpochAggregator)."""
+        store = getattr(self.job_manager, "local_store", None)
+        if store is None:
+            return {}
+        try:
+            with open(os.path.join(store.base_dir, "kamusm_stamping.json"), "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
 
     def _handle_update_kamusm_settings(self, user: User, data: Dict[str, Any]) -> Tuple[int, Dict[str, str], bytes]:
         if "admin" not in user.roles:

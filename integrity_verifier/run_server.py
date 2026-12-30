@@ -6,6 +6,7 @@ Zero external pip dependencies.
 
 from datetime import datetime, timezone, timedelta
 import json
+import atexit
 import os
 import sys
 
@@ -22,7 +23,7 @@ from integrity_verifier.core.merkle import MerkleTree
 from integrity_verifier.core.models import (
     GroupRecord, WindowRecord, GENESIS_WINDOW_ROOT, compute_window_root
 )
-from integrity_verifier.engine.es_client import MockElasticsearchCluster
+from integrity_verifier.engine.es_client import MockElasticsearchCluster, UnconfiguredElasticsearchClient
 from integrity_verifier.engine.range_verifier import RangeVerificationEngine
 from integrity_verifier.reports.audit_logger import AuditLogger
 from integrity_verifier.reports.evidence_pack import EvidencePackBuilder
@@ -32,6 +33,7 @@ from integrity_verifier.engine.ingestion_manager import IngestionManager
 from integrity_verifier.engine.proxy_manager import ProxyManager
 from integrity_verifier.engine.kamusm_manager import KamuSmManager
 from integrity_verifier.storage.local_store import LocalStore
+from integrity_verifier.sealer.shard import ShardSupervisor, EpochAggregator, migrate_inprocess_state
 
 
 def setup_sample_data(store: LocalStore, es: MockElasticsearchCluster, priv_key: str, pub_key: str, audit: AuditLogger):
@@ -156,6 +158,33 @@ def setup_sample_data(store: LocalStore, es: MockElasticsearchCluster, priv_key:
     )
 
 
+def load_or_create_platform_keypair(keys_dir: str, algo: str = "ecdsa-secp256r1-sha256"):
+    """
+    Returns the platform signing keypair (private_pem, public_pem).
+    The pair is generated once and stored under keys_dir; later starts reuse it.
+    """
+    priv_path = os.path.join(keys_dir, "platform_private.pem")
+    pub_path = os.path.join(keys_dir, "platform_public.pem")
+
+    if os.path.exists(priv_path) and os.path.exists(pub_path):
+        with open(priv_path, "r") as f:
+            priv_pem = f.read()
+        with open(pub_path, "r") as f:
+            pub_pem = f.read()
+        if priv_pem.strip() and pub_pem.strip():
+            return priv_pem, pub_pem
+
+    priv_pem, pub_pem = generate_keypair(algo)
+    os.makedirs(keys_dir, mode=0o700, exist_ok=True)
+    os.chmod(keys_dir, 0o700)
+    fd = os.open(priv_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(priv_pem)
+    with open(pub_path, "w") as f:
+        f.write(pub_pem)
+    return priv_pem, pub_pem
+
+
 def main():
     base_dir = os.path.abspath(os.path.dirname(__file__))
     data_dir = os.path.join(base_dir, "data")
@@ -171,16 +200,23 @@ def main():
     audit_dir = os.path.join(data_dir, "audit")
     auth_dir = os.path.join(data_dir, "auth")
 
-    # Cryptographic keys
-    priv_key, pub_key = generate_keypair("ecdsa-secp256r1-sha256")
+    # Cryptographic keys (persisted: seals signed before a restart must stay verifiable)
+    priv_key, pub_key = load_or_create_platform_keypair(os.path.join(data_dir, "keys"))
 
     # Storage and Engine
     store = LocalStore(local_store_dir)
-    es = MockElasticsearchCluster()
     audit = AuditLogger(audit_dir)
     builder = EvidencePackBuilder(priv_key, pub_key)
 
-    setup_sample_data(store, es, priv_key, pub_key, audit)
+    # Demo mode (SIGNAP_DEMO=1): in-memory Elasticsearch and sample seals for a quick look.
+    # Default (production): no sample data; until a real Elasticsearch connection is
+    # configured every verification fails with an access error instead of using fake data.
+    demo_mode = os.environ.get("SIGNAP_DEMO", "").strip().lower() in ("1", "true", "yes")
+    if demo_mode:
+        es = MockElasticsearchCluster()
+        setup_sample_data(store, es, priv_key, pub_key, audit)
+    else:
+        es = UnconfiguredElasticsearchClient()
 
     proxy_dir = os.path.join(data_dir, "proxy")
     proxy_manager = ProxyManager(proxy_dir)
@@ -210,7 +246,26 @@ def main():
     ntp_manager = NTPManager(ntp_dir)
 
     ingestion_dir = os.path.join(data_dir, "ingestion")
-    ingestion_manager = IngestionManager(ingestion_dir)
+    # Live sealing of events pushed by Logstash: one sealing process per Logstash integration
+    # (port), all writing into the local store the verifier reads; epochs sealed here.
+    keys_dir = os.path.join(data_dir, "keys")
+    msg = migrate_inprocess_state(os.path.join(data_dir, "live_sealer"), local_store_dir, priv_key, pub_key)
+    if msg:
+        print(f"Canlı mühürleyici geçişi: {msg}")
+    shard_supervisor = ShardSupervisor(
+        store_dir=local_store_dir,
+        state_root=os.path.join(data_dir, "sealer"),
+        priv_key_path=os.path.join(keys_dir, "platform_private.pem"),
+        pub_key_path=os.path.join(keys_dir, "platform_public.pem"),
+    )
+    atexit.register(shard_supervisor.stop_all)
+    # SIGNAP_KAMUSM_TEST=1: lab only, writes clearly marked TEST timestamps instead of calling Kamu SM.
+    kamusm_test = os.environ.get("SIGNAP_KAMUSM_TEST", "").strip().lower() in ("1", "true", "yes")
+    epoch_aggregator = EpochAggregator(local_store_dir, priv_key, kamusm_manager=kamusm_manager,
+                                       proxy_manager=proxy_manager, kamusm_test_mode=kamusm_test)
+    epoch_aggregator.start()
+    ingestion_manager = IngestionManager(ingestion_dir, shard_supervisor=shard_supervisor,
+                                         demo_defaults=demo_mode)
 
     auth_manager = AuthManager(auth_dir, syslog_forwarder=syslog_forwarder)
     router = APIRouter(
@@ -222,8 +277,12 @@ def main():
         ingestion_manager=ingestion_manager,
         es_client=es,
         proxy_manager=proxy_manager,
-        kamusm_manager=kamusm_manager
+        kamusm_manager=kamusm_manager,
+        demo_mode=demo_mode
     )
+    print(f"Elasticsearch istemcisi: {router.es_client_mode()}"
+          + (f" ({router.es_client_error})" if router.es_client_error else "")
+          + ("  [DEMO MODU]" if demo_mode else ""))
 
     port = 9443
     host = "0.0.0.0"

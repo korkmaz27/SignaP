@@ -14,8 +14,10 @@ Executes range verification across Elasticsearch 9.5 and Platform Storage:
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, timedelta
 import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Any, Tuple
 
+from integrity_verifier.core.raw_text import raw_event_text
 from integrity_verifier.core.canonical import canonicalize, canonicalize_raw, canonicalize_fields
 from integrity_verifier.core.crypto import verify_signature, compute_hash, DEFAULT_HASH_ALGO
 from integrity_verifier.core.merkle import MerkleTree
@@ -28,6 +30,9 @@ from integrity_verifier.engine.es_client import (
 )
 from integrity_verifier.storage.local_store import LocalStore
 from integrity_verifier.storage.worm_store import IWORMStore
+
+# Raw mode only needs these fields back from Elasticsearch (not the whole document).
+RAW_SOURCE_FIELDS = ["event.original", "integrity.original", "raw_message", "integrity.seq", "integrity.source", "_offset"]
 
 
 @dataclass
@@ -77,6 +82,9 @@ class RangeVerificationResult:
         return asdict(self)
 
 
+STATUS_NOTHING_SEALED = "DOĞRULANACAK MÜHÜR YOK"
+
+
 class RangeVerificationEngine:
     def __init__(
         self,
@@ -85,8 +93,15 @@ class RangeVerificationEngine:
         platform_pub_key_pem: str,
         worm_store: Optional[IWORMStore] = None,
         window_duration_seconds: float = 300.0,
-        kamusm_manager: Optional[Any] = None
+        kamusm_manager: Optional[Any] = None,
+        fetch_parallelism: int = 8,
+        fetch_batch_size: int = 5000
     ):
+        # Groups are fetched from Elasticsearch concurrently (bounded: at most
+        # fetch_parallelism groups in memory at once), then verified in order.
+        self.fetch_parallelism = max(1, fetch_parallelism)
+        self.fetch_batch_size = fetch_batch_size
+        self._pool = ThreadPoolExecutor(max_workers=self.fetch_parallelism, thread_name_prefix="verify-fetch")
         self.local_store = local_store
         self.es_client = es_client
         self.platform_pub_key_pem = platform_pub_key_pem
@@ -137,9 +152,13 @@ class RangeVerificationEngine:
         ilm_cutoff_dt = now - timedelta(days=ilm_retention_days) if ilm_retention_days else None
 
         # 2. Check for out-of-scope events in Elasticsearch (events bypassing ingest layer)
-        out_of_scope_events = self.es_client.count_out_of_scope_events(
-            es_target, actual_start_iso, actual_end_iso
-        )
+        count_error = None
+        try:
+            out_of_scope_events = self.es_client.count_out_of_scope_events(
+                es_target, actual_start_iso, actual_end_iso
+            )
+        except ElasticsearchAccessException as e:
+            out_of_scope_events, count_error = 0, f"Mühürsüz kayıt sayımı yapılamadı: {e}"
 
         # 3. Load authorized alterations
         all_alts = self.local_store.list_alterations()
@@ -154,6 +173,8 @@ class RangeVerificationEngine:
         end_ts = aligned_end.timestamp()
 
         window_details: List[WindowVerificationDetail] = []
+        # roots of the sealed windows checked in this run (for the Kamu SM coverage check)
+        range_window_roots: List[str] = []
         corruption_count = 0
         access_error_count = 0
         awaiting_seal_count = 0
@@ -162,7 +183,11 @@ class RangeVerificationEngine:
         authorized_alterations_count = 0
         has_critical_worm_alarm = False
         all_errors: List[str] = []
+        if count_error:                         # unknown is not zero: the result can not be "fully verified"
+            access_error_count += 1
+            all_errors.append(count_error)
 
+        group_index = None
         all_stored_windows = self.local_store.list_windows(source, partition)
         stored_windows_by_start = {w.start_time: w for w in all_stored_windows}
 
@@ -255,6 +280,7 @@ class RangeVerificationEngine:
 
             # If empty window
             if w_rec.status == "EMPTY" or w_rec.event_count == 0:
+                range_window_roots.append(w_rec.window_root)
                 window_details.append(WindowVerificationDetail(
                     window_id=w_rec.window_id,
                     source=source,
@@ -270,21 +296,36 @@ class RangeVerificationEngine:
                 ))
                 continue
 
-            # Verify groups in window
+            # Verify groups in window (group files located by name, only this window's are read)
             group_details = []
-            partition_groups = self.local_store.list_groups(source, partition)
-            matching_groups = [
-                g for g in partition_groups
-                if w_rec.first_offset is not None and w_rec.last_offset is not None
-                and not (g.last_offset < w_rec.first_offset or g.first_offset > w_rec.last_offset)
-            ]
+            if group_index is None:
+                group_index = self.local_store.group_index(source, partition)
+            matching_groups = []
+            if w_rec.first_offset is not None and w_rec.last_offset is not None:
+                matching_groups = self.local_store.groups_in_range(group_index, w_rec.first_offset, w_rec.last_offset)
+
+            # Fetch the groups' events from Elasticsearch in parallel; verified in order below.
+            raw_mode = all(g.dataset_mode == "raw" for g in matching_groups)
+            futures: Dict[int, Any] = {}
+
+            def _submit(i: int) -> None:
+                if i < len(matching_groups) and i not in futures:
+                    g = matching_groups[i]
+                    futures[i] = self._pool.submit(
+                        fetch_window_events_robust, client=self.es_client, target=es_target,
+                        source_filter=f"{source}:{partition}", first_offset=g.first_offset,
+                        last_offset=g.last_offset, batch_size=self.fetch_batch_size,
+                        source_includes=RAW_SOURCE_FIELDS if raw_mode else None)
+
+            for i in range(self.fetch_parallelism):
+                _submit(i)
 
             if not matching_groups and w_rec.group_roots:
                 win_errors.append(f"Pencere {w_rec.window_id} için yerel depoda grup kayıtları bulunamadı!")
                 win_status = "BOZULMA TESPİT EDİLDİ"
                 corruption_count += 1
 
-            for matched_grp in matching_groups:
+            for gi, matched_grp in enumerate(matching_groups):
                 # 1. WORM Cross-Check
                 if self.worm_store:
                     worm_key = f"groups/{source}/{partition}/{matched_grp.group_id}.json"
@@ -310,15 +351,10 @@ class RangeVerificationEngine:
                     win_status = "BOZULMA TESPİT EDİLDİ"
                     corruption_count += 1
 
-                # 2. Fetch events from Elasticsearch
+                # 2. Fetch events from Elasticsearch (started in parallel above)
                 try:
-                    es_events = fetch_window_events_robust(
-                        client=self.es_client,
-                        target=es_target,
-                        source_filter=f"{source}:{partition}",
-                        first_offset=matched_grp.first_offset,
-                        last_offset=matched_grp.last_offset
-                    )
+                    _submit(gi + self.fetch_parallelism)
+                    es_events = futures.pop(gi).result()
                 except ElasticsearchAccessException as e:
                     win_status = "DOĞRULANAMADI (ERİŞİM HATASI)"
                     access_error_count += 1
@@ -329,7 +365,7 @@ class RangeVerificationEngine:
                 tree = MerkleTree(algo=matched_grp.hash_algo)
                 for ev in es_events:
                     if matched_grp.dataset_mode == "raw":
-                        raw_val = ev.get("event", {}).get("original", ev.get("raw_message", ""))
+                        raw_val = raw_event_text(ev)
                         leaf_bytes = raw_val.encode("utf-8") if isinstance(raw_val, str) else canonicalize(raw_val)
                     else:
                         leaf_bytes = canonicalize_fields(ev, matched_grp.field_list)
@@ -352,7 +388,10 @@ class RangeVerificationEngine:
                     group_details.append({
                         "group_id": matched_grp.group_id,
                         "status": "DOĞRULANDI",
-                        "events": computed_count
+                        "events": computed_count,
+                        "es_root_hash": computed_root,
+                        "sealed_root_hash": matched_grp.group_merkle_root,
+                        "sealed_events": matched_grp.event_count,
                     })
                 else:
                     # Reconciliation with authorized alterations
@@ -376,7 +415,7 @@ class RangeVerificationEngine:
                                 reconstructed_tree.add_leaf(bytes.fromhex(revert_hashes[eid]))
                             else:
                                 if matched_grp.dataset_mode == "raw":
-                                    raw_val = ev.get("event", {}).get("original", ev.get("raw_message", ""))
+                                    raw_val = raw_event_text(ev)
                                     leaf_bytes = raw_val.encode("utf-8") if isinstance(raw_val, str) else canonicalize(raw_val)
                                 else:
                                     leaf_bytes = canonicalize_fields(ev, matched_grp.field_list)
@@ -393,7 +432,10 @@ class RangeVerificationEngine:
                             "group_id": matched_grp.group_id,
                             "status": "YETKİLİ DEĞİŞİKLİK",
                             "alteration_id": alts[0].alteration_id,
-                            "events": computed_count
+                            "events": computed_count,
+                            "es_root_hash": computed_root,
+                            "sealed_root_hash": matched_grp.group_merkle_root,
+                            "sealed_events": matched_grp.event_count,
                         })
                     else:
                         # Either unauthorized alteration or authorized alteration does not fully explain mismatch
@@ -405,11 +447,36 @@ class RangeVerificationEngine:
                         group_details.append({
                             "group_id": matched_grp.group_id,
                             "status": "BOZULMA TESPİT EDİLDİ",
-                            "events": computed_count
+                            "events": computed_count,
+                            "es_root_hash": computed_root,
+                            "sealed_root_hash": matched_grp.group_merkle_root,
+                            "sealed_events": matched_grp.event_count,
                         })
+
+            # Every group root recorded (and signed) in the window must have been checked.
+            # A group record missing from the local store would otherwise be skipped silently.
+            if win_status != "DOĞRULANAMADI (ERİŞİM HATASI)":
+                checked_roots = {g.group_merkle_root.lower() for g in matching_groups}
+                missing_roots = [r for r in w_rec.group_roots if r.lower() not in checked_roots]
+                for r in missing_roots:
+                    win_status = "BOZULMA TESPİT EDİLDİ"
+                    corruption_count += 1
+                    win_errors.append(
+                        f"Pencere {w_rec.window_id}: imzalı pencere kaydındaki grup (kök {r[:16]}...) "
+                        f"yerel mühür deposunda bulunamadı; bu grubun olayları doğrulanamadı!"
+                    )
+                    group_details.append({
+                        "group_id": "(mühür kaydı eksik)",
+                        "status": "BOZULMA TESPİT EDİLDİ",
+                        "events": 0,
+                        "es_root_hash": None,
+                        "sealed_root_hash": r,
+                        "sealed_events": None,
+                    })
 
             if win_errors:
                 all_errors.extend(win_errors)
+            range_window_roots.append(w_rec.window_root)
 
             window_details.append(WindowVerificationDetail(
                 window_id=w_rec.window_id,
@@ -431,6 +498,11 @@ class RangeVerificationEngine:
             overall_status = "BOZULMA TESPİT EDİLDİ"
         elif access_error_count > 0 and len([w for w in window_details if w.status == "DOĞRULANDI"]) == 0:
             overall_status = "DOĞRULANAMADI (ERİŞİM HATASI)"
+        elif (access_error_count == 0 and not range_window_roots
+              and out_of_scope_periods_count == 0 and out_of_scope_events == 0):
+            # Not a single sealed window was checked (future/open or expired range):
+            # reporting "verified" here would vouch for data nobody looked at.
+            overall_status = STATUS_NOTHING_SEALED
         elif access_error_count > 0 or out_of_scope_periods_count > 0 or out_of_scope_events > 0:
             overall_status = "KISMEN DOĞRULANDI"
         elif authorized_alterations_count > 0:
@@ -445,30 +517,37 @@ class RangeVerificationEngine:
         kamusm_status = None
         kamusm_details = None
         if kamusm_enabled:
-            epochs = self.local_store.list_epochs()
-            if not epochs:
-                kamusm_status = "DAMGA BEKLİYOR"
-                kamusm_details = "Dönem (Epoch) henüz mühürlenme aşamasında, Kamu SM damgası bekleniyor."
+            # Only epochs overlapping the verified range, and every verified window must be
+            # covered by a timestamped epoch (an epoch's window_roots).
+            epochs = [ep for ep in self.local_store.list_epochs()
+                      if ep.start_time < actual_end_iso and ep.end_time > actual_start_iso]
+            covered_roots = set()
+            any_tampered = False
+            stamped, test_stamps = 0, 0
+            for ep in epochs:
+                ep_path = self.local_store._get_epoch_path(ep.epoch_id)
+                res = self.kamusm_manager.verify_epoch_file(ep_path)
+                if res.get("status") == "TAMPERED":
+                    any_tampered = True
+                    kamusm_details = f"{ep.epoch_id}: {res.get('details')}"
+                    break
+                if res.get("valid"):
+                    stamped += 1
+                    test_stamps += 1 if res.get("test_token") else 0
+                    covered_roots.update(ep.window_roots)
+            uncovered = [r for r in range_window_roots if r not in covered_roots]
+            if any_tampered:
+                kamusm_status = "BOZULMA TESPİT EDİLDİ"
+            elif range_window_roots and not uncovered:
+                kamusm_status = "DOĞRULANDI"
+                kamusm_details = (f"{len(range_window_roots)} pencerenin tamamı {stamped} Kamu SM zaman damgalı "
+                                  f"dönemde yer alıyor.")
+                if test_stamps:
+                    kamusm_details += f" UYARI: {test_stamps} damga TEST damgasıdır (gerçek Kamu SM değil)."
             else:
-                any_tampered = False
-                verified_count = 0
-                for ep in epochs:
-                    ep_path = self.local_store._get_epoch_path(ep.epoch_id)
-                    res = self.kamusm_manager.verify_epoch_file(ep_path)
-                    if res.get("status") == "TAMPERED":
-                        any_tampered = True
-                        kamusm_details = res.get("details")
-                        break
-                    elif res.get("valid"):
-                        verified_count += 1
-                if any_tampered:
-                    kamusm_status = "BOZULMA TESPİT EDİLDİ"
-                elif verified_count > 0:
-                    kamusm_status = "DOĞRULANDI"
-                    kamusm_details = f"TÜBİTAK Kamu SM Nitelikli Zaman Damgası GEÇERLİ ({verified_count} dönem mühürlü)"
-                else:
-                    kamusm_status = "DAMGA BEKLİYOR"
-                    kamusm_details = "Dönem henüz kapanmadı veya Kamu SM mührü oluşturulma sürecinde."
+                kamusm_status = "DAMGA BEKLİYOR"
+                kamusm_details = (f"{len(uncovered)}/{len(range_window_roots)} pencere henüz damgalı bir dönemde değil "
+                                  f"(dönem kapanmadı, damga alınamadı ya da damgalama sonradan açıldı).")
 
         return RangeVerificationResult(
             status=overall_status,

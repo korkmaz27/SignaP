@@ -20,6 +20,8 @@ import time
 import urllib.request
 from typing import Dict, Any, List, Optional, Tuple
 
+from integrity_verifier.engine import listener_auth
+
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
@@ -29,53 +31,92 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 class LogstashHTTPHandler(http.server.BaseHTTPRequestHandler):
     """Handles incoming HTTP POST batches from Logstash http output plugin."""
 
-    def do_POST(self):
+    MAX_BODY_BYTES = 256 * 1024 * 1024
+
+    def _reply(self, code: int, payload: Dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self, integration: Optional[Dict[str, Any]]) -> bool:
+        it = integration or {}
+        return listener_auth.token_ok(self.headers, it.get("auth_token") or "",
+                                      it.get("auth_token_prev") or "", it.get("auth_token_prev_until") or 0)
+
+    @staticmethod
+    def _parse_events(body: bytes) -> List[Any]:
+        text = body.decode('utf-8', errors='replace').strip()
+        if not text:
+            return []
         try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return parsed
+            if isinstance(parsed, dict) and isinstance(parsed.get("events"), list):
+                return parsed["events"]
+            return [parsed]
+        except ValueError:
+            # json_lines / ndjson
+            return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    def do_POST(self):
+        manager: Optional['IngestionManager'] = getattr(self.server, 'ingestion_manager', None)
+        integration_id: Optional[str] = getattr(self.server, 'integration_id', None)
+        integration = manager.get_integration(integration_id) if manager else None
+        try:
+            if not self._authorized(integration):
+                return self._reply(401, {"error": "Geçersiz veya eksik token"})
+
             content_length = int(self.headers.get('Content-Length', 0))
+            if content_length > self.MAX_BODY_BYTES:
+                return self._reply(413, {"error": "Batch çok büyük"})
             body = self.rfile.read(content_length) if content_length > 0 else b''
 
-            # Parse count of events if valid JSON
-            event_count = 1
-            if body:
+            sealer = getattr(manager, 'live_sealer', None) if manager else None
+            if sealer is None:
+                # Legacy behaviour (no sealer wired): only count events.
+                event_count = 1
                 try:
-                    parsed = json.loads(body.decode('utf-8', errors='ignore'))
-                    if isinstance(parsed, list):
-                        event_count = max(1, len(parsed))
-                    elif isinstance(parsed, dict) and "events" in parsed and isinstance(parsed["events"], list):
-                        event_count = max(1, len(parsed["events"]))
+                    event_count = max(1, len(self._parse_events(body)))
                 except Exception:
                     pass
+                if manager:
+                    manager.record_logstash_events(event_count, integration_id=integration_id)
+                return self._reply(200, {"status": "received", "events_ingested": event_count,
+                                         "sealing": False,
+                                         "timestamp": datetime.now(timezone.utc).isoformat()})
 
-            manager: Optional['IngestionManager'] = getattr(self.server, 'ingestion_manager', None)
-            integration_id: Optional[str] = getattr(self.server, 'integration_id', None)
-            if manager:
-                manager.record_logstash_events(event_count, integration_id=integration_id)
+            try:
+                events = self._parse_events(body)
+            except ValueError as exc:
+                return self._reply(400, {"error": f"JSON çözümlenemedi: {exc}"})
 
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
-            self.end_headers()
-            resp = {
-                "status": "received",
-                "events_ingested": event_count,
-                "timestamp": datetime.now(timezone.utc).isoformat()
-            }
-            self.wfile.write(json.dumps(resp).encode('utf-8'))
+            res = sealer.ingest(events)
+            manager.record_logstash_events(res["accepted"] + res["duplicates"], integration_id=integration_id,
+                                           sealing=res)
+            if events and res["accepted"] == 0 and res["duplicates"] == 0:
+                return self._reply(400, {"status": "rejected", **res})
+            return self._reply(200, {"status": "sealed", **res,
+                                     "timestamp": datetime.now(timezone.utc).isoformat()})
         except Exception as exc:
-            self.send_response(500)
-            self.send_header('Content-Type', 'application/json')
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": str(exc)}).encode('utf-8'))
+            # 503 makes the Logstash http output retry the batch
+            if manager and getattr(manager, 'live_sealer', None):
+                manager.live_sealer.stats["last_error"] = str(exc)
+            return self._reply(503, {"error": str(exc)})
 
     def do_GET(self):
-        self.send_response(200)
-        self.send_header('Content-Type', 'application/json')
-        self.end_headers()
+        manager = getattr(self.server, 'ingestion_manager', None)
+        sealer = getattr(manager, 'live_sealer', None) if manager else None
         resp = {
             "status": "listening",
             "service": "SignaP Logstash Ingestion Listener",
+            "sealing": sealer.status() if sealer else {"enabled": False},
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
-        self.wfile.write(json.dumps(resp).encode('utf-8'))
+        self._reply(200, resp)
 
     def log_message(self, format, *args):
         pass
@@ -164,7 +205,13 @@ class IngestionManager:
     Enforces admin-only modification of integration parameters.
     """
 
-    def __init__(self, config_dir: str, auto_start_logstash: bool = True):
+    def __init__(self, config_dir: str, auto_start_logstash: bool = True, live_sealer=None,
+                 shard_supervisor=None, demo_defaults: bool = True):
+        # When a LiveSealer is given, Logstash listeners seal incoming events instead of only counting them.
+        self.live_sealer = live_sealer
+        # When a ShardSupervisor is given, every Logstash integration runs as its own sealing
+        # process (scales across CPU cores); the listener is served by that process.
+        self.shard_supervisor = shard_supervisor
         self.config_dir = os.path.abspath(config_dir)
         os.makedirs(self.config_dir, exist_ok=True)
         self.config_file = os.path.join(self.config_dir, "ingestion_config.json")
@@ -203,10 +250,10 @@ class IngestionManager:
                 "endpoint_path": "/api/ingest/logstash",
                 "status": "LISTENING",
                 "status_detail": "Port 5044 üzerinde dinleniyor (Logstash HTTP/JSON push girişi aktif).",
-                "events_received": 18940,
-                "last_event_time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "last_event_timestamp": now_ts - 320.0,  # 5.3m ago (3-10m -> YELLOW)
-                "latency_ms": 2.1
+                "events_received": 0,
+                "last_event_time": None,
+                "last_event_timestamp": None,
+                "latency_ms": None
             }
         ]
 
@@ -214,7 +261,16 @@ class IngestionManager:
         self._servers: Dict[str, ThreadingHTTPServer] = {}
         self._threads: Dict[str, threading.Thread] = {}
 
+        first_start = not demo_defaults and not os.path.exists(self.config_file)
+        if first_start:
+            # Production first start: no demo Kafka entry (there is no Kafka consumer) and no open listener.
+            self.integrations = [i for i in self.integrations if i.get("type") != "kafka"]
+            for it in self.integrations:
+                it["auth_token"] = listener_auth.generate_token()
+                it["auth_token_created"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         self._load_config()
+        if first_start:
+            self._save_config()
 
         if self.auto_start_logstash:
             self._start_all_logstash_listeners()
@@ -404,7 +460,7 @@ class IngestionManager:
         ls = self._get_primary_logstash()
         ls["events_received"] = int(val)
 
-    def _get_primary_kafka(self) -> Dict[str, Any]:
+    def _get_primary_kafka(self, create: bool = True) -> Dict[str, Any]:
         for i in self.integrations:
             if i.get("type") == "kafka":
                 return i
@@ -420,12 +476,16 @@ class IngestionManager:
             "security_protocol": "SSL",
             "status": "CONNECTED",
             "events_received": 0,
-            "last_event_timestamp": time.time()
+            "last_event_timestamp": None
         }
+        if not create:  # deleted by the admin: report defaults, do not resurrect it
+            new_k["enabled"] = False
+            new_k["status"] = "DISABLED"
+            return new_k
         self.integrations.append(new_k)
         return new_k
 
-    def _get_primary_logstash(self) -> Dict[str, Any]:
+    def _get_primary_logstash(self, create: bool = True) -> Dict[str, Any]:
         for i in self.integrations:
             if i.get("type") == "logstash":
                 return i
@@ -440,8 +500,12 @@ class IngestionManager:
             "endpoint_path": "/api/ingest/logstash",
             "status": "LISTENING",
             "events_received": 0,
-            "last_event_timestamp": time.time()
+            "last_event_timestamp": None
         }
+        if not create:
+            new_ls["enabled"] = False
+            new_ls["status"] = "DISABLED"
+            return new_ls
         self.integrations.append(new_ls)
         return new_ls
 
@@ -471,8 +535,8 @@ class IngestionManager:
 
     def _save_config(self) -> None:
         with self._lock:
-            k = self._get_primary_kafka()
-            ls = self._get_primary_logstash()
+            k = self._get_primary_kafka(create=False)
+            ls = self._get_primary_logstash(create=False)
             data = {
                 "integrations": self.integrations,
                 "kafka": dict(k),
@@ -503,20 +567,24 @@ class IngestionManager:
         with self._lock:
             now = time.time()
             computed_items = []
-            for item in self.integrations:
-                it = dict(item)
+            items = [dict(i) for i in self.integrations]
+            if self.shard_supervisor is not None:
+                self._refresh_from_shards(items)
+            for it in items:
                 health = compute_health(it, now)
                 it.update(health)
                 computed_items.append(it)
 
-            k = dict(self._get_primary_kafka())
-            ls = dict(self._get_primary_logstash())
+            k = dict(self._get_primary_kafka(create=False))
+            ls = dict(self._get_primary_logstash(create=False))
 
             k_status = k.get("status", "CONNECTED") if k.get("enabled", True) else "DISABLED"
             ls_status = ls.get("status", "LISTENING") if ls.get("enabled", True) else "DISABLED"
 
+            computed_items = [listener_auth.public_view(it) for it in computed_items]
             return {
                 "integrations": computed_items,
+                "sealing": self.get_sealing_status(),
                 "kafka": {
                     "enabled": k.get("enabled", True),
                     "broker_host": k.get("broker_host", "127.0.0.1"),
@@ -568,8 +636,8 @@ class IngestionManager:
             "type": itype,
             "enabled": enabled,
             "events_received": 0,
-            "last_event_time": now_str,
-            "last_event_timestamp": now_ts - 20.0  # Freshly created, healthy
+            "last_event_time": None,
+            "last_event_timestamp": None
         }
 
         if itype == "kafka":
@@ -587,6 +655,10 @@ class IngestionManager:
             item["listener_port"] = int(data.get("listener_port", 5044))
             item["protocol"] = str(data.get("protocol", "HTTP_JSON")).strip()
             item["endpoint_path"] = str(data.get("endpoint_path", "/api/ingest/logstash")).strip()
+            # A new listener never starts without a token: anyone reaching the port could get forged events sealed.
+            item["auth_token"] = str(data.get("auth_token") or "").strip() or listener_auth.generate_token()
+            item["auth_token_created"] = now_str
+            item["tls_enabled"] = bool(data.get("tls_enabled", False))
             item["status"] = "LISTENING" if enabled else "DISABLED"
             item["status_detail"] = f"Port {item['listener_port']} üzerinde dinleniyor."
             item["latency_ms"] = 2.0
@@ -652,8 +724,18 @@ class IngestionManager:
                     target["protocol"] = str(data["protocol"]).strip()
                 if "endpoint_path" in data:
                     target["endpoint_path"] = str(data["endpoint_path"]).strip()
+                if str(data.get("auth_token") or "").strip():
+                    target["auth_token"] = str(data["auth_token"]).strip()
+                if data.get("clear_auth_token"):
+                    target.pop("auth_token", None)
+                tls_changed = False
+                if "tls_enabled" in data and bool(data["tls_enabled"]) != bool(target.get("tls_enabled")):
+                    target["tls_enabled"] = bool(data["tls_enabled"])
+                    tls_changed = True
 
                 if old_port != target.get("listener_port") or old_enabled != target.get("enabled"):
+                    restart_needed = True
+                if self.shard_supervisor is not None and (data.get("auth_token") or data.get("clear_auth_token") or tls_changed):
                     restart_needed = True
 
                 target["status"] = "LISTENING" if target["enabled"] else "DISABLED"
@@ -668,6 +750,59 @@ class IngestionManager:
 
         return True, None, target
 
+    def get_token(self, integration_id: str, user_roles: List[str]) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """Access token of a Logstash listener (admin only)."""
+        if "admin" not in user_roles:
+            return False, "Yetkisiz işlem: Erişim token'ını sadece sistem yöneticileri (admin) görebilir.", None
+        with self._lock:
+            target = next((i for i in self.integrations if i["id"] == integration_id), None)
+            if not target or target.get("type") != "logstash":
+                return False, f"Logstash entegrasyonu bulunamadı: {integration_id}", None
+            prev_until = float(target.get("auth_token_prev_until") or 0)
+            grace = bool(target.get("auth_token_prev")) and prev_until > time.time()
+            return True, None, {
+                "id": integration_id, "name": target.get("name"), "token": target.get("auth_token") or "",
+                "created": target.get("auth_token_created"),
+                "listener_port": target.get("listener_port"), "endpoint_path": target.get("endpoint_path"),
+                "tls_enabled": bool(target.get("tls_enabled")),
+                "previous_valid_until": (datetime.fromtimestamp(prev_until, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                                         if grace else None),
+            }
+
+    def rotate_token(self, integration_id: str, user_roles: List[str], token: str = "",
+                     revoke_previous: bool = False) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """
+        Sets a new token (generated unless given). The old one stays valid for GRACE_SECONDS so Logstash nodes
+        can be switched one by one; revoke_previous ends it immediately (leaked token).
+        """
+        if "admin" not in user_roles:
+            return False, "Yetkisiz işlem: Erişim token'ını sadece sistem yöneticileri (admin) değiştirebilir.", None
+        token = (token or "").strip()
+        if token:
+            err = listener_auth.validate_token(token)
+            if err:
+                return False, err, None
+        with self._lock:
+            target = next((i for i in self.integrations if i["id"] == integration_id), None)
+            if not target or target.get("type") != "logstash":
+                return False, f"Logstash entegrasyonu bulunamadı: {integration_id}", None
+            old = target.get("auth_token") or ""
+            new = token or listener_auth.generate_token()
+            if revoke_previous or not old:
+                target.pop("auth_token_prev", None)
+                target.pop("auth_token_prev_until", None)
+            elif old != new:
+                target["auth_token_prev"] = old
+                target["auth_token_prev_until"] = time.time() + listener_auth.GRACE_SECONDS
+            target["auth_token"] = new
+            target["auth_token_created"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            self._save_config()
+        if self.shard_supervisor is not None and self.auto_start_logstash and target.get("enabled"):
+            ok, msg = self._start_single_logstash_listener(target)
+            if not ok:
+                return False, f"Token kaydedildi ancak dinleyici başlatılamadı: {msg}", None
+        return self.get_token(integration_id, user_roles)
+
     def delete_integration(self, integration_id: str, user_roles: List[str]) -> Tuple[bool, Optional[str]]:
         if "admin" not in user_roles:
             return False, "Yetkisiz işlem: Veri entegrasyonu ayarlarını sadece sistem yöneticileri (admin) değiştirebilir."
@@ -678,6 +813,8 @@ class IngestionManager:
                 return False, f"Entegrasyon bulunamadı: {integration_id}"
 
             self._stop_single_logstash_listener(integration_id)
+            if self.shard_supervisor is not None:
+                self.shard_supervisor.release_partitions(integration_id)
             self.integrations = [i for i in self.integrations if i["id"] != integration_id]
             self._save_config()
             return True, None
@@ -730,12 +867,9 @@ class IngestionManager:
         else:
             port = int(target.get("listener_port", 5044))
             path = target.get("endpoint_path", "/api/ingest/logstash")
-            res = self._probe_logstash_port(port, path)
+            res = self._probe_logstash_port(port, path, tls=bool(target.get("tls_enabled")))
             if res.get("success"):
                 with self._lock:
-                    target["last_event_timestamp"] = time.time()
-                    target["last_event_time"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-                    target["events_received"] = int(target.get("events_received", 0)) + 1
                     target["status"] = "LISTENING"
                     self._save_config()
             return res
@@ -751,7 +885,15 @@ class IngestionManager:
         with self._lock:
             # Full integrations array update
             if "integrations" in data and isinstance(data["integrations"], list):
-                self.integrations = data["integrations"]
+                # Status lists carry no tokens: keep the stored ones when such a list is written back.
+                stored = {i["id"]: i for i in self.integrations}
+                self.integrations = [dict(i) for i in data["integrations"]]
+                for it in self.integrations:
+                    it.pop("auth_token_set", None)
+                    if not it.get("auth_token"):
+                        it.pop("auth_token", None)
+                        old = stored.get(it.get("id"), {})
+                        it.update({k: old[k] for k in listener_auth.TOKEN_KEYS if old.get(k)})
 
             # Legacy kafka dictionary update
             if "kafka" in data and isinstance(data["kafka"], dict):
@@ -797,20 +939,63 @@ class IngestionManager:
     # Socket & Listener Lifecycle
     # --------------------------------------------------------------------------
 
-    def record_logstash_events(self, count: int = 1, integration_id: Optional[str] = None) -> None:
+    def get_integration(self, integration_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return next((i for i in self.integrations if i.get("id") == integration_id), None)
+
+    def get_sealing_status(self) -> Dict[str, Any]:
+        if self.shard_supervisor is not None:
+            return self.shard_supervisor.aggregate()
+        sealer = getattr(self, "live_sealer", None)
+        return sealer.status() if sealer else {"enabled": False}
+
+    def _refresh_from_shards(self, items: List[Dict[str, Any]]) -> None:
+        """Fills per-integration counters/health from the shard processes."""
+        sup = self.shard_supervisor
+        for it in items:
+            if it.get("type") != "logstash":
+                continue
+            if not it.get("enabled", True):
+                continue
+            st = sup.status(it["id"], timeout=0.5) if sup.is_running(it["id"]) else {}
+            sealing = st.get("sealing") or {}
+            stats = sealing.get("stats") or {}
+            if not st or st.get("status") != "listening":
+                it["status"] = "ERROR"
+                it["status_detail"] = f"Mühürleme süreci çalışmıyor ({st.get('error', 'durmuş')})."
+                continue
+            it["events_received"] = int(stats.get("accepted", 0)) + int(stats.get("duplicates", 0))
+            it["events_sealed"] = int(stats.get("accepted", 0))
+            if stats.get("last_batch_at"):
+                it["last_event_timestamp"] = float(stats["last_batch_at"])
+                it["last_event_time"] = datetime.fromtimestamp(float(stats["last_batch_at"]), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            it["status"] = "INGESTING" if stats.get("last_batch_at") else "LISTENING"
+            it["status_detail"] = (f"Mühürleme süreci pid={st.get('pid')}: {stats.get('accepted', 0)} olay, "
+                                   f"{len(sealing.get('partitions', []))} kaynak/partition, "
+                                   f"{stats.get('rejected', 0)} reddedildi.")
+
+    def record_logstash_events(self, count: int = 1, integration_id: Optional[str] = None,
+                               sealing: Optional[Dict[str, Any]] = None) -> None:
         with self._lock:
             target = None
             if integration_id:
                 target = next((i for i in self.integrations if i["id"] == integration_id), None)
             if not target:
-                target = self._get_primary_logstash()
+                target = self._get_primary_logstash(create=False)
 
             now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-            target["events_received"] = int(target.get("events_received", 0)) + max(1, count)
+            target["events_received"] = int(target.get("events_received", 0)) + (max(1, count) if sealing is None else count)
             target["last_event_time"] = now_str
             target["last_event_timestamp"] = time.time()
             target["status"] = "INGESTING"
-            target["status_detail"] = f"Port {target.get('listener_port')} üzerinden veri akışı aktif. Son {count} olay alındı."
+            if sealing is None:
+                target["status_detail"] = f"Port {target.get('listener_port')} üzerinden veri akışı aktif. Son {count} olay alındı (mühürleme kapalı)."
+            else:
+                target["events_sealed"] = int(target.get("events_sealed", 0)) + sealing["accepted"]
+                target["status_detail"] = (
+                    f"Mühürleme aktif. Son batch: {sealing['accepted']} mühür kuyruğuna alındı, "
+                    f"{sealing['duplicates']} tekrar, {sealing['rejected']} reddedildi."
+                )
 
     def _start_all_logstash_listeners(self) -> None:
         for it in self.integrations:
@@ -820,6 +1005,11 @@ class IngestionManager:
     def _start_single_logstash_listener(self, integration: Dict[str, Any]) -> Tuple[bool, str]:
         iid = integration["id"]
         self._stop_single_logstash_listener(iid)
+        if self.shard_supervisor is not None:
+            ok, msg = self.shard_supervisor.start(integration)
+            integration["status"] = "LISTENING" if ok else "ERROR"
+            integration["status_detail"] = msg
+            return ok, msg
 
         host = str(integration.get("listener_host", "0.0.0.0"))
         port = int(integration.get("listener_port", 5044))
@@ -843,6 +1033,8 @@ class IngestionManager:
             return False, f"Port {port} dinlenemedi: {str(exc)}"
 
     def _stop_single_logstash_listener(self, integration_id: str) -> None:
+        if self.shard_supervisor is not None:
+            self.shard_supervisor.stop(integration_id)
         server = self._servers.pop(integration_id, None)
         self._threads.pop(integration_id, None)
         if server:
@@ -925,12 +1117,15 @@ class IngestionManager:
                 except Exception:
                     pass
 
-    def _probe_logstash_port(self, port: int, path: str = "/api/ingest/logstash", timeout: float = 1.5) -> Dict[str, Any]:
-        probe_url = f"http://127.0.0.1:{port}{path}"
+    def _probe_logstash_port(self, port: int, path: str = "/api/ingest/logstash", timeout: float = 1.5,
+                             tls: bool = False) -> Dict[str, Any]:
+        probe_url = f"{'https' if tls else 'http'}://127.0.0.1:{port}{path}"
         t_start = time.time()
         try:
+            import ssl as _ssl
             req = urllib.request.Request(probe_url, headers={"User-Agent": "SignaP-Internal-Probe/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctx = _ssl._create_unverified_context() if tls else None   # local self-check only
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
                 data = resp.read().decode('utf-8', errors='ignore')
                 latency = round((time.time() - t_start) * 1000.0, 2)
 

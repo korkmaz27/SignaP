@@ -124,6 +124,23 @@ class ProxyManager:
             return [host, port]
         return []
 
+    @staticmethod
+    def is_internal_host(host: str) -> bool:
+        """Loopback / private targets (Elasticsearch, S3 in the same network) are never sent to the internet proxy."""
+        import ipaddress
+        try:
+            infos = socket.getaddrinfo(host, None)
+            return bool(infos) and all(not ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+        except (OSError, ValueError):
+            return False
+
+    def urllib_handler(self, url: str) -> urllib.request.ProxyHandler:
+        """Explicit handler for one target URL, so the *_PROXY environment variables cannot redirect it."""
+        proxy_url = self.get_proxy_url()
+        if not proxy_url or self.is_internal_host(urllib.parse.urlparse(url).hostname or ""):
+            return urllib.request.ProxyHandler({})
+        return urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+
     def apply_global_env(self) -> None:
         """
         Applies or clears proxy environment variables for Python standard library and sub-processes.
@@ -133,6 +150,8 @@ class ProxyManager:
         if proxy_url:
             for ev in env_vars:
                 os.environ[ev] = proxy_url
+            for ev in ("NO_PROXY", "no_proxy"):     # self-checks of the local sealing processes
+                os.environ[ev] = "localhost,127.0.0.1,::1"
         else:
             for ev in env_vars:
                 os.environ.pop(ev, None)

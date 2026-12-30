@@ -25,9 +25,17 @@ const state = {
 // =============================================================================
 
 document.addEventListener('DOMContentLoaded', () => {
+  initTrDateTimeInputs();
   initTheme();
   setupEventListeners();
   setDefaultTimeRanges();
+
+  addPageRefreshButtons();
+  window.addEventListener('hashchange', () => {
+    const { view, job } = parseViewHash();
+    const active = document.querySelector('.view-section.active');
+    if (state.token && view && (!active || active.id !== view)) navigateTo(view, { job });
+  });
 
   if (state.token) {
     validateSession();
@@ -35,6 +43,78 @@ document.addEventListener('DOMContentLoaded', () => {
     showLoginOverlay();
   }
 });
+
+// The current page lives in the URL (#jobsView, #jobsView/job=<id>), so a browser
+// reload or a bookmark opens the same page instead of the start page.
+function parseViewHash() {
+  const h = decodeURIComponent((location.hash || '').replace(/^#/, ''));
+  const [view, ...rest] = h.split('/');
+  const params = {};
+  rest.forEach(p => { const i = p.indexOf('='); if (i > 0) params[p.slice(0, i)] = p.slice(i + 1); });
+  const valid = view && document.getElementById(view) && document.getElementById(view).classList.contains('view-section');
+  return { view: valid ? view : null, job: params.job || null };
+}
+
+function setViewHash(viewId, job) {
+  const h = '#' + viewId + (job ? '/job=' + encodeURIComponent(job) : '');
+  if (location.hash !== h) history.replaceState(null, '', h);
+}
+
+function restoreViewFromHash() {
+  const { view, job } = parseViewHash();
+  navigateTo(view || 'rangeVerifyView', { job });
+}
+
+// "Yenile" button in every page header: reloads that page's data without a browser reload.
+function addPageRefreshButtons() {
+  document.querySelectorAll('.view-section > .page-header').forEach(header => {
+    if (header.querySelector('.btn-page-refresh')) return;
+    // pages that already have their own refresh button (e.g. audit log) keep only that one
+    if (Array.from(header.querySelectorAll('button')).some(b => /Yenile/i.test(b.textContent))) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-secondary btn-page-refresh';
+    btn.title = 'Bu sayfanın verilerini yenile';
+    btn.style.cssText = 'padding: 6px 12px; font-size: 12.5px; white-space: nowrap; flex-shrink: 0;';
+    btn.innerHTML = '⟳ Yenile';
+    btn.addEventListener('click', () => refreshCurrentView(btn));
+
+    const kids = Array.from(header.children);
+    const isFlex = getComputedStyle(header).display === 'flex';
+    if (isFlex && kids.length >= 2) {
+      const actions = kids[kids.length - 1];
+      const box = document.createElement('div');
+      box.style.cssText = 'display: flex; gap: 8px; align-items: center; flex-shrink: 0;';
+      header.insertBefore(box, actions);
+      box.appendChild(btn);
+      box.appendChild(actions);
+    } else {
+      const titleWrap = document.createElement('div');
+      titleWrap.style.cssText = 'flex: 1; min-width: 0;';
+      kids.forEach(k => titleWrap.appendChild(k));
+      header.style.display = 'flex';
+      header.style.justifyContent = 'space-between';
+      header.style.alignItems = 'flex-start';
+      header.style.gap = '12px';
+      header.appendChild(titleWrap);
+      header.appendChild(btn);
+    }
+  });
+}
+
+async function refreshCurrentView(btn) {
+  const active = document.querySelector('.view-section.active');
+  if (!active || !state.token) return;
+  if (btn) { btn.disabled = true; btn.innerHTML = '⟳ Yenileniyor...'; }
+  try {
+    const { job } = parseViewHash();
+    navigateTo(active.id, { job });
+    fetchGovernanceStatus();
+    showToast('Sayfa yenilendi', 'info');
+  } finally {
+    if (btn) setTimeout(() => { btn.disabled = false; btn.innerHTML = '⟳ Yenile'; }, 600);
+  }
+}
 
 function initTheme() {
   document.body.setAttribute('data-theme', state.theme);
@@ -513,7 +593,8 @@ function closeUserDropdown() {
   }
 }
 
-function navigateTo(viewId) {
+function navigateTo(viewId, opts = {}) {
+  setViewHash(viewId, viewId === 'jobsView' ? opts.job : null);
   // Update sidebar active status
   document.querySelectorAll('.sidebar-nav-item').forEach(item => {
     if (item.getAttribute('data-view') === viewId) {
@@ -536,8 +617,11 @@ function navigateTo(viewId) {
   // Lazy-load view data
   if (viewId === 'searchView') {
     loadElasticsearchIndices(false);
+  } else if (viewId === 'rangeVerifyView') {
+    loadVerifySources();
   } else if (viewId === 'jobsView') {
     loadJobsHistory();
+    if (opts.job) loadJobResults(opts.job);
   } else if (viewId === 'userSettingsView') {
     loadUsers();
   } else if (viewId === 'authSettingsView') {
@@ -576,6 +660,47 @@ function hideLoginOverlay() {
   if (overlay) overlay.style.display = 'none';
 }
 
+// Fills the "Veri Akışı / Kaynak" list with the sources that actually have sealed
+// windows on this server. Keeps the built-in list if none exist yet.
+async function loadVerifySources() {
+  const select = document.getElementById('verifySource');
+  if (!select || !state.token) return;
+  try {
+    const res = await fetch('/api/verification/sources', {
+      headers: { 'Authorization': `Bearer ${state.token}` }
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const sources = (data && data.sources) || [];
+    if (!sources.length) return;
+
+    const previous = select.value;
+    select.innerHTML = '';
+    state.verifySources = {};
+    sources.forEach(({ source, partitions }) => {
+      state.verifySources[source] = partitions;
+      const opt = document.createElement('option');
+      opt.value = source;
+      opt.textContent = `${source} (${partitions.length} bölüm)`;
+      select.appendChild(opt);
+    });
+    if (state.verifySources[previous]) select.value = previous;
+    updateVerifyPartitionLimit();
+    select.onchange = updateVerifyPartitionLimit;
+  } catch (_) { /* liste alınamazsa varsayılan seçenekler kalır */ }
+}
+
+function updateVerifyPartitionLimit() {
+  const select = document.getElementById('verifySource');
+  const input = document.getElementById('verifyPartition');
+  const parts = (state.verifySources || {})[select && select.value];
+  if (!input || !parts || !parts.length) return;
+  input.min = Math.min(...parts);
+  input.max = Math.max(...parts);
+  input.title = `Mevcut bölümler: ${parts.join(', ')}`;
+  if (!parts.includes(Number(input.value))) input.value = parts[0];
+}
+
 async function handleLogin(e) {
   e.preventDefault();
   const username = document.getElementById('loginUsername').value.trim();
@@ -604,7 +729,7 @@ async function handleLogin(e) {
     updateUserUI();
     hideLoginOverlay();
     fetchGovernanceStatus();
-    navigateTo('rangeVerifyView');
+    restoreViewFromHash();
     showToast(`Hoş geldiniz, ${state.user.username}!`, 'success');
   } catch (err) {
     alertEl.textContent = 'Sunucuya bağlanılamadı: ' + err.message;
@@ -623,6 +748,7 @@ async function validateSession() {
       updateUserUI();
       hideLoginOverlay();
       fetchGovernanceStatus();
+      restoreViewFromHash();
     } else {
       logout();
     }
@@ -707,7 +833,7 @@ function setDefaultTimeRanges() {
   const past24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
   const formatIsoForInput = (d) => {
-    return d.toISOString().slice(0, 16);
+    return toTrInput(d);
   };
 
   const vStart = document.getElementById('verifyStartTime');
@@ -725,14 +851,22 @@ function setDefaultTimeRanges() {
   }
 }
 
+function verifyRangeError(startIso, endIso) {
+  const start = new Date(startIso), end = new Date(endIso);
+  if (isNaN(start) || isNaN(end)) return 'Lütfen başlangıç ve bitiş zamanını belirtin';
+  if (end <= start) return 'Bitiş zamanı başlangıçtan sonra olmalı';
+  if (start > new Date()) return 'Başlangıç zamanı henüz gelmedi (saatler Türkiye saatidir)';
+  return null;
+}
+
 function setTimePreset(hours) {
   const now = new Date();
   const past = new Date(now.getTime() - hours * 60 * 60 * 1000);
   const vStart = document.getElementById('verifyStartTime');
   const vEnd = document.getElementById('verifyEndTime');
   if (vStart && vEnd) {
-    vStart.value = past.toISOString().slice(0, 16);
-    vEnd.value = now.toISOString().slice(0, 16);
+    vStart.value = toTrInput(past);
+    vEnd.value = toTrInput(now);
   }
   showToast(`Zaman aralığı ayarlandı: Son ${hours} saat`, 'info');
 }
@@ -767,8 +901,8 @@ async function handleEstimateScope() {
     const card = document.getElementById('estimateCard');
     card.style.display = 'block';
 
-    document.getElementById('estWindows').textContent = data.estimated_windows.toLocaleString();
-    document.getElementById('estGroups').textContent = data.estimated_groups.toLocaleString();
+    document.getElementById('estWindows').textContent = data.estimated_windows.toLocaleString('tr-TR');
+    document.getElementById('estGroups').textContent = data.estimated_groups.toLocaleString('tr-TR');
     document.getElementById('estDuration').textContent = `${data.estimated_duration_seconds} sn`;
 
     const warningNotice = document.getElementById('estWarningNotice');
@@ -798,6 +932,9 @@ async function handleStartVerification(e) {
   const partition = parseInt(document.getElementById('verifyPartition').value, 10) || 0;
   const startTime = toIsoUtc(document.getElementById('verifyStartTime').value);
   const endTime = toIsoUtc(document.getElementById('verifyEndTime').value);
+
+  const rangeError = verifyRangeError(startTime, endTime);
+  if (rangeError) { showToast(rangeError, 'error'); return; }
 
   const params = { source, partition, start_time: startTime, end_time: endTime };
 
@@ -1018,7 +1155,7 @@ async function handleSearchFilter() {
     const queriedIndexLabel = data.index ? ` [${data.index}]` : '';
     if (statsBadge) {
       statsBadge.className = 'badge badge-success';
-      statsBadge.textContent = `${data.total || 0} Olay Bulundu${queriedIndexLabel}`;
+      statsBadge.textContent = `${data.total || 0}${data.total_is_lower_bound ? '+' : ''} Olay Bulundu${queriedIndexLabel}`;
     }
     showToast(`Elasticsearch'ten (${data.index || '*'}) ${data.returned || 0} kayıt başarıyla getirildi (Toplam eşleşen: ${data.total || 0}).`, 'success');
   } catch (err) {
@@ -1074,24 +1211,24 @@ function renderSearchResults(hits, total, errorMsg, kamusmEnabled) {
     let kamusmCell = '';
     if (isKamusmActive) {
       let kBadge = 'badge-success';
-      let kText = hit.kamusm_status || 'Mühürlü (Kamu SM)';
+      let kText = hit.kamusm_status || 'Bilinmiyor';
       if (kText.includes('Bekliyor')) kBadge = 'badge-warning';
       else if (kText.includes('Bozulma') || kText.includes('Hata') || kText.includes('İhlal')) kBadge = 'badge-danger';
-      else if (kText.includes('Mühürsüz') || kText.includes('Kapsam Dışı')) kBadge = 'badge-neutral';
-      kamusmCell = `<td class="col-kamusm"><span class="badge ${kBadge}">${escapeHtml(kText)}</span></td>`;
+      else if (kText.includes('Mühürsüz') || kText.includes('Kapsam Dışı') || kText === 'Bilinmiyor') kBadge = 'badge-neutral';
+      kamusmCell = `<td class="col-kamusm"><span class="badge ${kBadge}" title="${escapeHtml(hit.seal_detail || '')}">${escapeHtml(kText)}</span></td>`;
     }
 
     return `
       <tr>
         <td class="mono">#${hit.offset}</td>
-        <td>${escapeHtml(hit.timestamp || '-')}</td>
+        <td>${escapeHtml(trTime(hit.timestamp) || '-')}</td>
         <td class="mono" style="font-size: 12px;"><span class="badge badge-info">${escapeHtml(hit.index || '-')}</span></td>
         <td>${escapeHtml(hit.source || '-')}</td>
-        <td class="mono">${hit.seq !== undefined ? hit.seq : '-'}</td>
+        <td class="mono">${hit.seq ?? '-'}</td>
         <td title="${escapeHtml(hit.payload || '')}" style="max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
           ${escapeHtml(hit.payload || '-')}
         </td>
-        <td><span class="badge badge-success">${escapeHtml(hit.status || 'Mühürlü')}</span></td>
+        <td><span class="badge ${hit.status === 'Mühürlü' ? 'badge-success' : (hit.status === 'Mühür Bekliyor' ? 'badge-warning' : 'badge-neutral')}" title="${escapeHtml(hit.seal_detail || '')}">${escapeHtml(hit.status || 'Bilinmiyor')}</span></td>
         ${kamusmCell}
       </tr>
     `;
@@ -1179,7 +1316,7 @@ function startJobPolling(jobId) {
 }
 
 function updateActiveJobCard(job) {
-  document.getElementById('activeJobScope').textContent = `Kaynak: ${job.source} | Bölüm: ${job.partition} | ${job.requested_start_time} - ${job.requested_end_time}`;
+  document.getElementById('activeJobScope').textContent = `Kaynak: ${job.source} | Bölüm: ${job.partition} | ${trTime(job.requested_start_time)} - ${trTime(job.requested_end_time)}`;
   document.getElementById('activeJobProgressBar').style.width = `${job.progress_percent}%`;
   document.getElementById('activeJobPercent').textContent = `${job.progress_percent}%`;
   document.getElementById('activeJobWindows').textContent = `${job.processed_windows} / ${job.total_windows}`;
@@ -1214,6 +1351,7 @@ async function handleCancelActiveJob() {
 }
 
 async function loadJobResults(jobId) {
+  if (document.getElementById('jobsView').classList.contains('active')) setViewHash('jobsView', jobId);
   try {
     const res = await fetch(`/api/verification/jobs/${jobId}/results`, {
       headers: { 'Authorization': `Bearer ${state.token}` }
@@ -1227,7 +1365,96 @@ async function loadJobResults(jobId) {
   }
 }
 
+document.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('.lnkDownloadListenerCert');
+  if (!a) return;
+  e.preventDefault();
+  downloadWithAuth('/api/settings/ingestion/tls-certificate', 'signap-listener.crt');
+});
+
+async function downloadWithAuth(url, fallbackName) {
+  try {
+    const res = await fetch(url, { headers: { 'Authorization': `Bearer ${state.token}` } });
+    if (!res.ok) {
+      let msg = `İndirme başarısız (HTTP ${res.status})`;
+      try { msg = (await res.json()).error || msg; } catch (_) {}
+      showToast(msg, 'error');
+      return;
+    }
+    const cd = res.headers.get('Content-Disposition') || '';
+    const m = /filename="?([^";]+)"?/.exec(cd);
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (m && m[1]) || fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  } catch (err) {
+    showToast('İndirme hatası: ' + err.message, 'error');
+  }
+}
+
+// The results API returns RangeVerificationResult.to_dict() (status, actual_verified_range,
+// corruption_count, windows[].groups[] ...). The dashboard was written for another shape
+// (overall_status, actual_aligned_range, corrupted_count, groups_breakdown ...); reading a
+// missing field threw and left every counter at 0. Map the API shape onto what the view uses.
+const GROUP_STATUS_MAP = {
+  'DOĞRULANDI': 'VERIFIED',
+  'YETKİLİ DEĞİŞİKLİK': 'AUTHORIZED_ALTERATION',
+  'BOZULMA TESPİT EDİLDİ': 'CORRUPTED',
+  'MÜHÜR BEKLENİYOR': 'UNSEALED_WINDOW',
+  'SAKLAMA SÜRESİ DOLDU': 'EXPIRED_RETENTION'
+};
+
+function normalizeVerificationResult(res) {
+  if (!res || res.groups_breakdown) return res;   // already in dashboard shape
+  const windows = res.windows || [];
+  const breakdown = [];
+  let totalEvents = 0, verifiedGroups = 0;
+
+  windows.forEach(w => {
+    const groups = w.groups || [];
+    if (!groups.length) {
+      breakdown.push({
+        window_start: w.start_time, window_end: w.end_time, group_id: '-',
+        event_count: w.event_count || 0, es_root_hash: null, worm_root_hash: null,
+        status: GROUP_STATUS_MAP[w.status] || w.status
+      });
+      return;
+    }
+    groups.forEach(g => {
+      const st = GROUP_STATUS_MAP[g.status] || g.status;
+      totalEvents += g.events || 0;   // all events read from ES, corrupted groups included
+      if (st === 'VERIFIED') verifiedGroups += 1;
+      breakdown.push({
+        window_start: w.start_time, window_end: w.end_time, group_id: g.group_id,
+        event_count: (g.sealed_events !== undefined && g.sealed_events !== g.events)
+          ? `${g.events} / ${g.sealed_events}` : g.events,
+        es_root_hash: g.es_root_hash || null,
+        worm_root_hash: g.sealed_root_hash || null,
+        status: st
+      });
+    });
+  });
+
+  const empty = { start_time: '-', end_time: '-' };
+  return Object.assign({}, res, {
+    overall_status: res.status,
+    requested_range: res.requested_range || empty,
+    actual_aligned_range: res.actual_verified_range || res.actual_aligned_range || empty,
+    corrupted_count: res.corruption_count || 0,
+    authorized_alterations_count: res.authorized_alterations_count || 0,
+    total_events_verified: totalEvents,
+    verified_groups_count: verifiedGroups,
+    unsealed_windows_count: res.awaiting_seal_count || 0,
+    expired_windows_count: res.expired_retention_count || 0,
+    groups_breakdown: breakdown
+  });
+}
+
 function renderResultsDashboard(jobId, res) {
+  res = normalizeVerificationResult(res);
   const resultsCard = document.getElementById('resultsCard');
   resultsCard.style.display = 'block';
 
@@ -1239,7 +1466,12 @@ function renderResultsDashboard(jobId, res) {
 
   if (statusStr === 'VERIFIED' || statusStr === 'DOĞRULANDI') {
     badge.classList.add('badge-success');
-    badge.textContent = '✓ DOĞRULANDI (TAM)';
+    const skipped = (res.unsealed_windows_count || 0) + (res.expired_windows_count || 0);
+    badge.textContent = skipped > 0 ? `✓ DOĞRULANDI (${skipped} pencere kapsam dışı)`
+      : (res.total_events_verified > 0 ? '✓ DOĞRULANDI (TAM)' : '✓ DOĞRULANDI (bu aralıkta olay yok)');
+  } else if (statusStr === 'DOĞRULANACAK MÜHÜR YOK') {
+    badge.classList.add('badge-warning');
+    badge.textContent = '⚠️ KONTROL EDİLEN MÜHÜR YOK';
   } else if (statusStr === 'AUTHORIZED_ALTERATION' || statusStr.includes('YETKİLİ DEĞİŞİKLİK')) {
     badge.classList.add('badge-warning');
     badge.textContent = '⚠️ YETKİLİ DEĞİŞİKLİK';
@@ -1268,7 +1500,7 @@ function renderResultsDashboard(jobId, res) {
       platformBadge.textContent = '⚠️ YETKİLİ DEĞİŞİKLİK';
     } else {
       platformBadge.className = 'badge badge-neutral';
-      platformBadge.textContent = statusStr || 'NÖTR';
+      platformBadge.textContent = statusStr === 'DOĞRULANACAK MÜHÜR YOK' ? 'KONTROL EDİLMEDİ' : (statusStr || 'NÖTR');
     }
   }
 
@@ -1301,16 +1533,16 @@ function renderResultsDashboard(jobId, res) {
   if (res.corrupted_count > 0 || res.overall_status === 'CORRUPTION_DETECTED') {
     alarmBox.style.display = 'block';
     document.getElementById('alarmDetails').textContent =
-      `Toplam ${res.corrupted_count} grupta WORM kök hashi ile Elasticsearch verisi uyuşmadı! Sistemde tahrifat veya veri kaybı gerçekleşmiş olabilir.`;
+      `Toplam ${res.corrupted_count} bozulma: imzalı mühür (Merkle kök hash'i) ile Elasticsearch'teki veri uyuşmuyor ya da mühür kaydı eksik. Sistemde tahrifat veya veri kaybı gerçekleşmiş olabilir.`;
   } else {
     alarmBox.style.display = 'none';
   }
 
   // Scope & Boundary Info
   document.getElementById('resRequestedRange').textContent =
-    `${res.requested_range.start_time} — ${res.requested_range.end_time}`;
+    `${trTime(res.requested_range.start_time)} — ${trTime(res.requested_range.end_time)}`;
   document.getElementById('resActualRange').textContent =
-    `${res.actual_aligned_range.start_time} — ${res.actual_aligned_range.end_time}`;
+    `${trTime(res.actual_aligned_range.start_time)} — ${trTime(res.actual_aligned_range.end_time)}`;
   document.getElementById('resSourcePartition').textContent =
     `${res.source} (Partition ${res.partition})`;
 
@@ -1323,10 +1555,19 @@ function renderResultsDashboard(jobId, res) {
     boundaryNotes.length > 0 ? boundaryNotes.join(' | ') : '5-dk sınırlarına tam hizalı';
 
   // Stats
-  document.getElementById('resTotalEvents').textContent = res.total_events_verified.toLocaleString();
-  document.getElementById('resTotalGroups').textContent = res.verified_groups_count.toLocaleString();
-  document.getElementById('resAlterations').textContent = res.authorized_alterations_count.toLocaleString();
-  document.getElementById('resCorruptions').textContent = res.corrupted_count.toLocaleString();
+  document.getElementById('resTotalEvents').textContent = res.total_events_verified.toLocaleString('tr-TR');
+  document.getElementById('resTotalGroups').textContent = res.verified_groups_count.toLocaleString('tr-TR');
+  document.getElementById('resAlterations').textContent = res.authorized_alterations_count.toLocaleString('tr-TR');
+  document.getElementById('resCorruptions').textContent = res.corrupted_count.toLocaleString('tr-TR');
+
+  // Why the result is only partial
+  const reasons = [];
+  if (res.out_of_scope_events_count > 0) reasons.push(`Elasticsearch'te bu aralıkta SignaP'tan geçmemiş (mühürsüz) ${res.out_of_scope_events_count.toLocaleString('tr-TR')} kayıt var. Bu sayı kaynağın bütün bölümleri içindir; mühürlü kayıtların sonucunu etkilemez.`);
+  if (res.out_of_scope_periods_count > 0) reasons.push(`${res.out_of_scope_periods_count} zaman penceresinde bu kaynak ve bölüm için hiç mühür yok.`);
+  if (res.access_error_count > 0) reasons.push(`${res.access_error_count} pencere Elasticsearch erişim hatası nedeniyle kontrol edilemedi.`);
+  const partialNotice = document.getElementById('partialReasonNotice');
+  partialNotice.style.display = reasons.length ? 'block' : 'none';
+  partialNotice.textContent = reasons.length ? 'ℹ️ ' + reasons.join(' ') : '';
 
   // Neutral unsealed notice
   const neutralNotice = document.getElementById('neutralWindowsNotice');
@@ -1347,8 +1588,12 @@ function renderResultsDashboard(jobId, res) {
   // Download links
   const pdfBtn = document.getElementById('btnDownloadPdf');
   const zipBtn = document.getElementById('btnDownloadZip');
+  // Plain links do not carry the Bearer token (it lives in localStorage), so the server
+  // answered 401. Download through fetch with the Authorization header instead.
   pdfBtn.href = `/api/verification/jobs/${jobId}/report.pdf`;
   zipBtn.href = `/api/verification/jobs/${jobId}/evidence_pack.zip`;
+  pdfBtn.onclick = (e) => { e.preventDefault(); downloadWithAuth(pdfBtn.href, `verification_report_${jobId}.pdf`); };
+  zipBtn.onclick = (e) => { e.preventDefault(); downloadWithAuth(zipBtn.href, `evidence_pack_${jobId}.zip`); };
 
   // Groups Breakdown Table
   const tbody = document.getElementById('groupsBreakdownTableBody');
@@ -1377,7 +1622,7 @@ function renderResultsDashboard(jobId, res) {
       const wormHash = g.worm_root_hash ? `${g.worm_root_hash.slice(0, 10)}...` : '-';
 
       tr.innerHTML = `
-        <td class="mono">${g.window_start} - ${g.window_end}</td>
+        <td class="mono">${trTime(g.window_start)} - ${trTime(g.window_end)}</td>
         <td class="mono">${g.group_id}</td>
         <td><strong>${g.event_count}</strong></td>
         <td class="mono">${esHash}</td>
@@ -1421,10 +1666,10 @@ async function loadJobsHistory() {
         <td class="mono"><strong>${j.job_id}</strong></td>
         <td>${j.username}</td>
         <td>${j.source} (p${j.partition})</td>
-        <td style="font-size: 11.5px;">${j.requested_start_time} <br> ${j.requested_end_time}</td>
+        <td style="font-size: 11.5px;">${trTime(j.requested_start_time)} <br> ${trTime(j.requested_end_time)}</td>
         <td>${statusBadge}</td>
         <td><strong>${j.progress_percent}%</strong></td>
-        <td style="font-size: 11.5px;">${j.created_at}</td>
+        <td style="font-size: 11.5px;">${trTime(j.created_at)}</td>
         <td>
           ${j.status === 'COMPLETED' ?
             `<button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px;" onclick="loadJobResults('${j.job_id}')">Sonuçları Gör</button>` :
@@ -1577,7 +1822,7 @@ async function loadUsers() {
         <td>${lockBadge}</td>
         <td>${u.failed_login_attempts} / 5</td>
         <td>${u.elastic_user_mapping || '<span style="color:var(--text-muted);">(Yok)</span>'}</td>
-        <td style="font-size: 11.5px;">${u.created_at}</td>
+        <td style="font-size: 11.5px;">${trTime(u.created_at)}</td>
         <td>${actionsHtml}</td>
       `;
       tbody.appendChild(tr);
@@ -1942,13 +2187,13 @@ function renderAuthProvidersTable(providers, isAdmin) {
 
     // Last test timestamp
     const lastTestHtml = item.last_test_time
-      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(item.last_test_time)}</span>`
+      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(trTime(item.last_test_time))}</span>`
       : `<span style="color: var(--text-muted); font-size: 11.5px;">Henüz Sınanmadı</span>`;
 
     // Authenticated users count
     const usersCountHtml = `
       <span style="font-family: monospace; font-weight: 700; font-size: 13px; color: var(--accent-primary);">
-        ${(item.authenticated_users_count || 0).toLocaleString()}
+        ${(item.authenticated_users_count || 0).toLocaleString('tr-TR')}
       </span>
       <small style="color: var(--text-muted); font-size: 11px; margin-left: 2px;">kullanıcı</small>
     `;
@@ -2463,6 +2708,20 @@ async function loadElasticsearchSettings() {
     const isEnabled = Boolean(data.enabled && hasEndpoint);
     if (chk) chk.checked = Boolean(data.enabled);
     updateEsStatusBadge(isEnabled, data.status, data.health);
+    // What verifications actually use right now (not just what is configured)
+    const badge = document.getElementById('esStatusBadge');
+    if (badge && data.active_client === 'unconfigured') {
+      badge.className = 'badge badge-danger';
+      badge.textContent = '🔴 Bağlantı yok: doğrulamalar ERİŞİM HATASI verir';
+      badge.title = data.active_client_error || '';
+    } else if (badge && data.active_client === 'demo-mock') {
+      badge.className = 'badge badge-warning';
+      badge.textContent = '🟡 DEMO: bellek içi örnek veri kullanılıyor';
+    } else if (badge && data.status === 'ERROR') {
+      badge.className = 'badge badge-danger';
+      badge.textContent = '🔴 Bağlantı hatası';
+      badge.title = data.last_error || '';
+    }
 
     if (document.getElementById('esEndpoint')) {
       document.getElementById('esEndpoint').value = data.endpoint || '';
@@ -2893,6 +3152,9 @@ async function loadNtpSettings() {
     });
     if (!res.ok) return;
 
+    const serverNow = Date.parse(res.headers.get('Date'));
+    if (!isNaN(serverNow)) state.serverClockOffset = serverNow - Date.now();
+
     const data = await res.json();
     state.ntpConfig = data;
 
@@ -3001,10 +3263,10 @@ function renderNtpSyncStatus(syncRes) {
       if (refIdEl) refIdEl.textContent = syncRes.ref_id || '--';
 
       const sTimeEl = document.getElementById('ntpResServerTime');
-      if (sTimeEl) sTimeEl.textContent = syncRes.server_time || '--';
+      if (sTimeEl) sTimeEl.textContent = trTime(syncRes.server_time) || '--';
 
       const cTimeEl = document.getElementById('ntpResClientTime');
-      if (cTimeEl) cTimeEl.textContent = syncRes.local_time || '--';
+      if (cTimeEl) cTimeEl.textContent = trTime(syncRes.local_time) || '--';
 
       const driftStatusEl = document.getElementById('ntpResDriftStatus');
       if (driftStatusEl) {
@@ -3140,10 +3402,10 @@ function updateNtpLiveClocks() {
 
   const now = new Date();
 
-  // Format UTC: YYYY-MM-DD HH:mm:ss UTC
   const pad = (n) => String(n).padStart(2, '0');
-  const utcStr = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} UTC`;
-  utcEl.textContent = utcStr;
+  // SignaP sunucusunun kendi saati (HTTP Date başlığından); bilgisayarın saatinden bağımsızdır
+  utcEl.textContent = state.serverClockOffset === undefined ? '--'
+    : trTime(new Date(now.getTime() + state.serverClockOffset).toISOString().slice(0, 19) + 'Z');
 
   // Selected timezone
   const tzSelect = document.getElementById('ntpTimezoneSelect');
@@ -3208,9 +3470,50 @@ async function loadIngestionSettings() {
 
     // Render line-by-line table
     renderIntegrationsTable(state.integrations, isAdmin);
+    renderSealingStatus(data.sealing);
   } catch (err) {
     console.error('Load ingestion settings error:', err);
   }
+}
+
+function renderSealingStatus(sealing) {
+  const card = document.getElementById('sealingStatusCard');
+  if (!card) return;
+  const badge = document.getElementById('sealingSummaryBadge');
+  const totals = document.getElementById('sealingTotals');
+  const body = document.getElementById('sealingPartitionsBody');
+  if (!sealing || !sealing.enabled) {
+    badge.className = 'badge badge-warning';
+    badge.textContent = 'Mühürleme kapalı';
+    totals.textContent = 'Bu sunucuda canlı mühürleyici çalışmıyor; Logstash dinleyicisi yalnızca olay sayar.';
+    body.innerHTML = '';
+    return;
+  }
+  const st = sealing.stats || {};
+  const parts = sealing.partitions || [];
+  badge.className = 'badge badge-success';
+  const shards = sealing.shards || [];
+  const upShards = shards.filter(x => x.status === 'listening').length;
+  badge.textContent = shards.length
+    ? `Aktif · ${upShards}/${shards.length} süreç · ${parts.length} kaynak/partition`
+    : `Aktif · ${parts.length} kaynak/partition`;
+  if (shards.length && upShards < shards.length) badge.className = 'badge badge-danger';
+  const fmt = n => (n || 0).toLocaleString('tr-TR');
+  totals.innerHTML = `Kabul edilen: <strong>${fmt(st.accepted)}</strong> · Tekrar (yok sayıldı): ${fmt(st.duplicates)} · ` +
+    `Sıra boşluğu: ${fmt(st.gaps)} · Reddedilen: ${fmt(st.rejected)} · ` +
+    `Bu oturumda mühürlenen grup/pencere/dönem: ${fmt(sealing.sealed_groups)} / ${fmt(sealing.sealed_windows)} / ${fmt(sealing.sealed_epochs)}` +
+    (st.last_error ? `<br><span style="color: var(--danger, #ef4444);">Son hata: ${escapeHtml(String(st.last_error))}</span>` : '');
+  if (!parts.length) {
+    body.innerHTML = '<tr><td colspan="6" style="color: var(--text-muted); font-size: 12px;">Henüz mühürlenen olay yok. Logstash http çıkışını bu sunucuya yönlendirin.</td></tr>';
+    return;
+  }
+  body.innerHTML = parts.map(p => {
+    const end = p.open_window_end ? trTime(new Date(p.open_window_end * 1000).toISOString().slice(0, 19) + 'Z') : '-';
+    return `<tr><td style="font-family: monospace; font-size: 12.5px;">${escapeHtml(p.source)}</td>` +
+      `<td>${p.partition}</td><td style="font-family: monospace;">${fmt(p.last_seq)}</td>` +
+      `<td style="font-family: monospace;">${fmt(p.sealed_upto)}</td><td style="font-size: 12px;">${end}</td>` +
+      `<td style="font-family: monospace; font-size: 11.5px;">${escapeHtml(p.shard || '-')}</td></tr>`;
+  }).join('');
 }
 
 function renderIntegrationsTable(integrations, isAdmin) {
@@ -3257,7 +3560,7 @@ function renderIntegrationsTable(integrations, isAdmin) {
           ${escapeHtml(item.listener_host || '0.0.0.0')}:${item.listener_port || 5044}
         </div>
         <div style="font-size: 11.5px; color: var(--text-secondary); margin-top: 2px;">
-          ${escapeHtml(item.protocol || 'HTTP_JSON')} &rarr; <code>${escapeHtml(item.endpoint_path || '/api/ingest/logstash')}</code>
+          ${item.tls_enabled ? '🔒 HTTPS' : '⚠️ HTTP (şifresiz)'} &rarr; <code>${escapeHtml(item.endpoint_path || '/api/ingest/logstash')}</code>
         </div>
       `;
     }
@@ -3281,16 +3584,21 @@ function renderIntegrationsTable(integrations, isAdmin) {
 
     // Last event timestamp
     const lastEventHtml = item.last_event_time
-      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(item.last_event_time)}</span>`
+      ? `<span style="font-size: 12px; font-family: monospace;">${escapeHtml(trTime(item.last_event_time))}</span>`
       : `<span style="color: var(--text-muted); font-size: 11.5px;">Henüz Veri Yok</span>`;
 
     // Events count
     const eventsCountHtml = `
       <span style="font-family: monospace; font-weight: 700; font-size: 13px; color: var(--accent-primary);">
-        ${(item.events_received || 0).toLocaleString()}
+        ${(item.events_received || 0).toLocaleString('tr-TR')}
       </span>
       <small style="color: var(--text-muted); font-size: 11px; margin-left: 2px;">olay</small>
     `;
+
+    const tokenHtml = isKafka ? '' : `
+      <div style="font-size: 11.5px; color: var(--text-secondary); margin-top: 2px;">
+        ${item.auth_token_set ? '🔑 Token ile korumalı' : "⚠️ Token yok: porta erişen herkes veri gönderebilir"}
+      </div>`;
 
     // Action buttons (Edit, Test, Delete)
     const adminDisabledAttr = !isAdmin ? 'disabled' : '';
@@ -3304,6 +3612,9 @@ function renderIntegrationsTable(integrations, isAdmin) {
         <button type="button" class="btn btn-secondary" style="padding: 3px 9px; font-size: 11.5px;" onclick="testSingleIntegration('${item.id}')" title="Bağlantıyı / Dinleyiciyi Sına">
           🔌 Sına
         </button>
+        ${isKafka ? '' : `<button type="button" class="btn btn-secondary" style="padding: 3px 9px; font-size: 11.5px;" onclick="openTokenModal('${item.id}')" ${adminDisabledAttr} ${!isAdmin ? 'title="Yalnızca admin rolü görebilir"' : 'title="Erişim token\'ını göster / yenile"'}>
+          🔑 Token
+        </button>`}
         <button type="button" class="btn btn-danger" style="padding: 3px 8px; font-size: 11.5px;" onclick="openDeleteIntegrationModal('${item.id}')" ${adminDisabledAttr} ${adminDisabledTitle}>
           🗑️ Sil
         </button>
@@ -3326,7 +3637,7 @@ function renderIntegrationsTable(integrations, isAdmin) {
         <div style="font-weight: 600; font-size: 13.5px; margin-top: 3px;">${escapeHtml(item.name || '')}</div>
         <small style="color: var(--text-muted); font-size: 10.5px; font-family: monospace;">ID: ${escapeHtml(item.id)}</small>
       </td>
-      <td>${connInfoHtml}</td>
+      <td>${connInfoHtml}${tokenHtml}</td>
       <td>${healthHtml}</td>
       <td>${lastEventHtml}</td>
       <td>${eventsCountHtml}</td>
@@ -3360,7 +3671,7 @@ function openAddIntegrationModal() {
   if (form) form.reset();
 
   const typeSelect = document.getElementById('addIngestType');
-  if (typeSelect) typeSelect.value = 'kafka';
+  if (typeSelect) typeSelect.value = 'logstash';
 
   const nameInput = document.getElementById('addIngestName');
   if (nameInput) nameInput.value = '';
@@ -3430,6 +3741,7 @@ async function handleAddIntegration(e) {
     payload.listener_port = parseInt(document.getElementById('addLogstashPort').value, 10) || 5044;
     payload.protocol = document.getElementById('addLogstashProtocol').value || 'HTTP_JSON';
     payload.endpoint_path = document.getElementById('addLogstashEndpoint').value.trim() || '/api/ingest/logstash';
+    payload.tls_enabled = document.getElementById('addLogstashTls').checked;
   }
 
   try {
@@ -3445,13 +3757,116 @@ async function handleAddIntegration(e) {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(`✓ "${name}" entegrasyonu başarıyla eklendi`, 'success');
+
       closeModal('modalAddIntegration');
-      loadIngestionSettings();
+      await loadIngestionSettings();
+      if (type === 'logstash' && data.integration) openTokenModal(data.integration.id);
     } else {
       showToast(data.error || 'Entegrasyon eklenemedi', 'error');
     }
   } catch (err) {
     showToast('Hata: ' + err.message, 'error');
+  }
+}
+
+// --- Logstash listener access token (admin only, every view is written to the audit log) ---
+
+async function requestListenerToken(id, body) {
+  const res = await fetch(`/api/settings/ingestion/integrations/${encodeURIComponent(id)}/token`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || 'Token alınamadı');
+  return data;
+}
+
+function showListenerToken(d) {
+  document.getElementById('tokenIntegrationId').value = d.id;
+  document.getElementById('tokenIntegrationName').textContent = `${d.name || d.id} (port ${d.listener_port})`;
+  const input = document.getElementById('tokenValue');
+  input.type = 'password';
+  input.value = d.token;
+  input.placeholder = d.token ? '' : 'Token tanımlı değil';
+  document.getElementById('btnTokenReveal').textContent = '👁 Göster';
+  document.getElementById('btnTokenReveal').disabled = !d.token;
+  document.getElementById('btnTokenCopy').disabled = !d.token;
+  document.getElementById('btnTokenRotate').textContent = d.token ? '🔄 Token\'ı Yenile' : '🔑 Token Oluştur';
+  document.getElementById('tokenRevokeRow').style.display = d.token ? 'flex' : 'none';
+  document.getElementById('tokenRevokePrevious').checked = false;
+  document.getElementById('tokenCustomValue').value = '';
+  const info = [];
+  if (!d.token) info.push('⚠️ Bu dinleyici kimlik kontrolü yapmıyor. Token oluşturduğunuz anda token göndermeyen Logstash\'ler reddedilir (HTTP 401).');
+  if (d.created) info.push(`Oluşturulma: ${d.created}`);
+  if (d.previous_valid_until) info.push(`Önceki token ${d.previous_valid_until} saatine kadar geçerli; bu süre içinde Logstash'leri yeni token'a geçirin.`);
+  if (!d.tls_enabled) info.push('⚠️ TLS kapalı: token ağda açık metin olarak gider. TLS\'yi açmanız önerilir.');
+  document.getElementById('tokenInfo').textContent = info.join('\n');
+  const scheme = d.tls_enabled ? 'https' : 'http';
+  document.getElementById('tokenLogstashExample').textContent =
+    `url => "${scheme}://${location.hostname}:${d.listener_port}${d.endpoint_path || '/api/ingest/logstash'}"\n` +
+    '# değeri keystore\'a koyun: bin/logstash-keystore add SIGNAP_TOKEN\n' +
+    'headers => { "Authorization" => "Bearer ${SIGNAP_TOKEN}" }\n' +
+    '# 401 de yeniden denensin: token değişirken olay kaybolmasın\n' +
+    'retryable_codes => [401, 429, 500, 502, 503, 504]';
+}
+
+async function openTokenModal(integrationId) {
+  try {
+    showListenerToken(await requestListenerToken(integrationId));
+    openModal('modalListenerToken');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function closeTokenModal() {
+  document.getElementById('tokenValue').value = '';
+  closeModal('modalListenerToken');
+}
+
+function toggleTokenVisibility() {
+  const input = document.getElementById('tokenValue');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  document.getElementById('btnTokenReveal').textContent = show ? '🙈 Gizle' : '👁 Göster';
+}
+
+async function copyListenerToken() {
+  const input = document.getElementById('tokenValue');
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(input.value);
+    ok = true;
+  } catch (e) {   // navigator.clipboard only exists on HTTPS pages
+    const type = input.type;
+    input.type = 'text';
+    input.select();
+    ok = document.execCommand('copy');
+    input.type = type;
+  }
+  showToast(ok ? 'Token panoya kopyalandı' : 'Kopyalanamadı: "Göster" ile açıp elle kopyalayın', ok ? 'success' : 'error');
+}
+
+async function rotateListenerToken() {
+  const id = document.getElementById('tokenIntegrationId').value;
+  const hadToken = Boolean(document.getElementById('tokenValue').value);
+  const revoke = document.getElementById('tokenRevokePrevious').checked;
+  const msg = !hadToken
+    ? 'Token oluşturulsun mu? Token göndermeyen Logstash\'ler hemen reddedilmeye başlar.'
+    : revoke
+      ? 'Token yenilensin ve eski token HEMEN geçersiz olsun mu? Logstash\'ler yeni token\'ı alana kadar reddedilir.'
+      : 'Token yenilensin mi? Eski token 24 saat daha geçerli kalır.';
+  if (!confirm(msg)) return;
+  try {
+    showListenerToken(await requestListenerToken(id, {
+      token: document.getElementById('tokenCustomValue').value.trim(),
+      revoke_previous: revoke
+    }));
+    showToast('✓ Token kaydedildi', 'success');
+    loadIngestionSettings();
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
@@ -3502,6 +3917,7 @@ function openEditIntegrationModal(integrationId) {
     document.getElementById('editLogstashPort').value = item.listener_port || 5044;
     document.getElementById('editLogstashProtocol').value = item.protocol || 'HTTP_JSON';
     document.getElementById('editLogstashEndpoint').value = item.endpoint_path || '/api/ingest/logstash';
+    document.getElementById('editLogstashTls').checked = Boolean(item.tls_enabled);
   }
 
   openModal('modalEditIntegration');
@@ -3542,6 +3958,7 @@ async function handleEditIntegration(e) {
     payload.listener_port = parseInt(document.getElementById('editLogstashPort').value, 10) || 5044;
     payload.protocol = document.getElementById('editLogstashProtocol').value;
     payload.endpoint_path = document.getElementById('editLogstashEndpoint').value.trim();
+    payload.tls_enabled = document.getElementById('editLogstashTls').checked;
   }
 
   try {
@@ -3696,18 +4113,22 @@ async function loadAuditLogs() {
         typeBadge = '<span class="badge badge-warning">İptal Edildi</span>';
       } else if (entry.event_type === 'AUTHORIZED_ALTERATION_RECORDED') {
         typeBadge = '<span class="badge badge-info">Yetkili Değişiklik</span>';
+      } else if (entry.event_type === 'LISTENER_TOKEN_VIEWED') {
+        typeBadge = '<span class="badge badge-neutral">Token Görüntülendi</span>';
+      } else if (entry.event_type === 'LISTENER_TOKEN_ROTATED') {
+        typeBadge = '<span class="badge badge-warning">Token Yenilendi</span>';
       } else {
         typeBadge = `<span class="badge badge-neutral">${entry.event_type}</span>`;
       }
 
       const scopeText = entry.source ?
         `${entry.source} (p${entry.partition || 0})` :
-        (entry.group_id ? `Grup: ${entry.group_id}` : '-');
+        (entry.group_id ? `Grup: ${entry.group_id}` : escapeHtml(entry.integration_name || '-'));
 
       const artifactsText = (entry.downloaded_artifacts || []).join(', ') || '-';
 
       tr.innerHTML = `
-        <td style="font-size: 11.5px;" class="mono">${entry.timestamp}</td>
+        <td style="font-size: 11.5px;" class="mono">${trTime(entry.timestamp)}</td>
         <td>${typeBadge}</td>
         <td><strong>${entry.username}</strong></td>
         <td>${scopeText}</td>
@@ -3805,11 +4226,153 @@ function showToast(message, type = 'info') {
   }, 4000);
 }
 
-function toIsoUtc(datetimeLocalVal) {
-  if (!datetimeLocalVal) return null;
-  const d = new Date(datetimeLocalVal);
-  if (isNaN(d.getTime())) return null;
-  return d.toISOString().replace('.000Z', 'Z');
+// The UI shows and reads Türkiye time (UTC+3 all year); the API and the sealed records stay UTC.
+// A fixed offset is used on purpose, so the browser's own time zone cannot shift a range.
+const TR_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+function toIsoUtc(trInputVal) {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2})?/.exec(trInputVal || '');
+  if (!m) return null;
+  const d = new Date(`${m[1]}T${m[2]}${m[3] || ':00'}+03:00`);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 19) + 'Z';
+}
+
+function toTrInput(date) {
+  return new Date(date.getTime() + TR_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+// Date fields: the browser's own picker follows the browser language (month first on English systems), so the field and
+// the calendar are drawn here. The hidden input keeps "2026-12-30T14:20"; the user always sees "30.12.2026 14:20".
+const TR_AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+const TR_GUNLER = ['Pt', 'Sa', 'Ça', 'Pe', 'Cu', 'Ct', 'Pz'];
+const ikiHane = (n) => String(n).padStart(2, '0');
+
+function isoToTrText(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || '');
+  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : '';
+}
+
+// "30.12.2026 14:20", "30/12/2026 14.20", "3.1.2026" -> "2026-12-30T14:20"; null if it is not a real date
+function trTextToIso(text) {
+  const m = /^\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?:[\sT]+(\d{1,2})[:.](\d{2}))?\s*$/.exec(text || '');
+  if (!m) return null;
+  const [gun, ay, yil, saat, dakika] = [m[1], m[2], m[3], m[4] || 0, m[5] || 0].map(Number);
+  const d = new Date(Date.UTC(yil, ay - 1, gun, saat, dakika));
+  if (d.getUTCMonth() !== ay - 1 || d.getUTCDate() !== gun || saat > 23 || dakika > 59) return null;
+  return d.toISOString().slice(0, 16);
+}
+
+function initTrDateTimeInputs() {
+  document.querySelectorAll('input[data-tr-datetime]').forEach((gizli) => {
+    const kutu = document.createElement('div');
+    kutu.className = 'tr-datetime';
+    const metin = document.createElement('input');
+    metin.type = 'text';
+    metin.id = `${gizli.id}Text`;
+    metin.className = 'form-input';
+    metin.placeholder = 'gg.aa.yyyy ss:dd';
+    metin.autocomplete = 'off';
+    metin.inputMode = 'numeric';
+    const dugme = document.createElement('button');
+    dugme.type = 'button';
+    dugme.className = 'tr-datetime-btn';
+    dugme.textContent = '📅';
+    dugme.setAttribute('aria-label', 'Takvimi aç');
+    dugme.setAttribute('aria-expanded', 'false');
+    const takvim = document.createElement('div');
+    takvim.className = 'tr-datetime-pop';
+    takvim.hidden = true;
+    const etiket = document.querySelector(`label[for="${gizli.id}"]`);
+    if (etiket) etiket.htmlFor = metin.id;
+    gizli.after(kutu);
+    kutu.append(metin, dugme, takvim);
+
+    // Existing code reads and writes gizli.value; writes must show up in the visible field
+    const asil = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    Object.defineProperty(gizli, 'value', {
+      get() { return asil.get.call(this); },
+      set(v) { asil.set.call(this, v); metin.value = isoToTrText(v); }
+    });
+
+    let yil, ay;
+    const kapat = () => { takvim.hidden = true; dugme.setAttribute('aria-expanded', 'false'); };
+    const oku = () => {
+      if (!metin.value.trim()) { gizli.value = ''; return true; }
+      const iso = trTextToIso(metin.value);
+      if (iso) { gizli.value = iso; return true; }
+      showToast(`Geçersiz tarih: "${metin.value}". Örnek: 30.12.2026 14:20`, 'error');
+      metin.value = isoToTrText(gizli.value);
+      return false;
+    };
+    const el = (ad, sinif, yazi) => { const e = document.createElement(ad); if (sinif) e.className = sinif; if (yazi !== undefined) e.textContent = yazi; return e; };
+
+    const ciz = () => {
+      const deger = gizli.value || toTrInput(new Date());
+      const bugun = toTrInput(new Date()).slice(0, 10);
+      const ust = el('div', 'tr-datetime-head');
+      const git = (fark, yazi, ad) => {
+        const b = el('button', 'tr-datetime-nav', yazi);
+        b.type = 'button';
+        b.setAttribute('aria-label', ad);
+        b.onclick = () => { const d = new Date(Date.UTC(yil, ay + fark, 1)); yil = d.getUTCFullYear(); ay = d.getUTCMonth(); ciz(); };
+        return b;
+      };
+      ust.append(git(-1, '‹', 'Önceki ay'), el('strong', '', `${TR_AYLAR[ay]} ${yil}`), git(1, '›', 'Sonraki ay'));
+      const izgara = el('div', 'tr-datetime-grid');
+      TR_GUNLER.forEach((g) => izgara.append(el('span', 'tr-datetime-dow', g)));
+      const bosluk = (new Date(Date.UTC(yil, ay, 1)).getUTCDay() + 6) % 7;     // the week starts on Monday
+      for (let i = 0; i < bosluk; i++) izgara.append(el('span'));
+      const son = new Date(Date.UTC(yil, ay + 1, 0)).getUTCDate();
+      for (let g = 1; g <= son; g++) {
+        const gunIso = `${yil}-${ikiHane(ay + 1)}-${ikiHane(g)}`;
+        const b = el('button', 'tr-datetime-day', g);
+        b.type = 'button';
+        if (gunIso === bugun) b.classList.add('today');
+        if (gunIso === deger.slice(0, 10) && gizli.value) { b.classList.add('selected'); b.setAttribute('aria-pressed', 'true'); }
+        b.onclick = () => { gizli.value = `${gunIso}T${(gizli.value || deger).slice(11, 16)}`; ciz(); };
+        izgara.append(b);
+      }
+      const alt = el('div', 'tr-datetime-time');
+      const secim = (ust2, simdi, ad, yaz) => {
+        const s = el('select', 'form-select');
+        s.setAttribute('aria-label', ad);
+        for (let i = 0; i < ust2; i++) s.append(new Option(ikiHane(i), ikiHane(i), false, ikiHane(i) === simdi));
+        s.onchange = () => { gizli.value = yaz(s.value, gizli.value || deger); };
+        return s;
+      };
+      const tamam = el('button', 'btn btn-primary', 'Tamam');
+      tamam.type = 'button';
+      tamam.onclick = () => { kapat(); dugme.focus(); };
+      alt.append(secim(24, deger.slice(11, 13), 'Saat', (v, o) => `${o.slice(0, 11)}${v}:${o.slice(14, 16)}`), el('span', '', ':'),
+        secim(60, deger.slice(14, 16), 'Dakika', (v, o) => `${o.slice(0, 14)}${v}`), tamam);
+      takvim.replaceChildren(ust, izgara, alt);
+    };
+
+    dugme.onclick = () => {
+      if (!takvim.hidden) { kapat(); return; }
+      oku();
+      const d = gizli.value || toTrInput(new Date());
+      yil = Number(d.slice(0, 4));
+      ay = Number(d.slice(5, 7)) - 1;
+      ciz();
+      takvim.hidden = false;
+      dugme.setAttribute('aria-expanded', 'true');
+    };
+    metin.addEventListener('change', oku);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !takvim.hidden) { kapat(); dugme.focus(); } });
+    // composedPath: the clicked day button is already replaced when this runs
+    document.addEventListener('mousedown', (e) => { if (!takvim.hidden && !e.composedPath().includes(kutu)) kapat(); });
+  });
+}
+
+// "2026-12-24T10:00:00Z" / "2026-12-24 10:00:00 UTC" -> "24.12.2026 13:00:00"; anything else is returned as is
+function trTime(value) {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(\.\d+)?(?:Z|\+00:00| UTC)$/.exec(String(value ?? ''));
+  if (!m) return value;
+  const t = new Date(`${m[1]}T${m[2]}Z`);
+  if (isNaN(t.getTime())) return value;
+  const iso = new Date(t.getTime() + TR_OFFSET_MS).toISOString();
+  return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)} ${iso.slice(11, 19)}${(m[3] || '').slice(0, 4)}`;
 }
 
 function escapeHtml(str) {
@@ -3984,6 +4547,20 @@ async function handleTestProxy() {
 // Kamu SM Qualified Timestamp Service Handlers
 // =============================================================================
 
+function renderEpochStamping(st, enabled) {
+  const box = document.getElementById('kamuSmStampingInfo');
+  if (!box) return;
+  if (!enabled) {
+    box.innerHTML = 'Dönem (epoch) mühürleri <strong>zaman damgası almıyor</strong>. Etkinleştirildiğinde, etkinleştirme anından sonra kapanan her saatlik dönem otomatik olarak damgalanır.';
+    return;
+  }
+  const parts = [`<strong>Dönem damgalama:</strong> etkin${st.enabled_at ? ' (' + escapeHtml(trTime(st.enabled_at)) + ' itibarıyla)' : ''}`];
+  if (st.last_stamped) parts.push(`Son damgalanan: ${escapeHtml(st.last_stamped)} · ${escapeHtml(trTime(st.last_stamped_at) || '')}`);
+  else parts.push('Henüz damgalanan dönem yok (ilk dönem saat sonunda kapanır).');
+  if (st.last_error) parts.push(`<span style="color: var(--danger, #ef4444);">Son hata: ${escapeHtml(st.last_error)} — sonraki denemede tekrar denenecek</span>`);
+  box.innerHTML = parts.join('<br>');
+}
+
 async function loadKamuSmSettings() {
   try {
     const res = await fetch('/api/settings/kamusm', {
@@ -4015,6 +4592,7 @@ async function loadKamuSmSettings() {
     if (jarPath && config.jar_path) jarPath.value = config.jar_path;
 
     updateKamuSmStatusBadge(config.enabled);
+    renderEpochStamping(data.epoch_stamping || {}, config.enabled);
     updateKamuSmTelemetry(data);
     updateKamuSmHeaderBadge(config.enabled, data.remaining_credit);
   } catch (err) {

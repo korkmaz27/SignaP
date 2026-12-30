@@ -107,10 +107,13 @@ class JobManager:
         est_windows = max(1, int(dur_secs // self.engine.window_duration_seconds))
 
         # Check existing groups in that range for rough count
-        groups = self.local_store.list_groups(source, partition)
+        # sample the last groups by file name only (never load every group file)
+        index = self.local_store.group_index(source, partition)
         avg_events_per_win = 500
-        if groups:
-            avg_events_per_win = max(100, sum(g.event_count for g in groups[:10]) // max(1, min(10, len(groups))))
+        if index:
+            sample = self.local_store.groups_in_range(index[-10:], index[-10][0], index[-1][1])
+            if sample:
+                avg_events_per_win = max(100, sum(g.event_count for g in sample) // len(sample))
 
         est_events = est_windows * avg_events_per_win
         est_time_seconds = max(1.0, est_windows * 0.15) # ~150ms per window on warm/hot, more on frozen

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import fnmatch
 import ipaddress
 import json
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -81,7 +82,8 @@ class IElasticsearchClient:
         query: Dict[str, Any],
         sort_fields: List[Dict[str, str]],
         size: int = 1000,
-        search_after: Optional[List[Any]] = None
+        search_after: Optional[List[Any]] = None,
+        source_includes: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         pass
 
@@ -107,6 +109,26 @@ class IElasticsearchClient:
 
     def list_indices(self, include_system: bool = False) -> List[Dict[str, Any]]:
         pass
+
+
+class UnconfiguredElasticsearchClient(IElasticsearchClient):
+    """
+    Used outside demo mode when no working Elasticsearch connection exists.
+    Every data access fails with ElasticsearchAccessException, so a verification
+    can never succeed against made-up data (fail closed).
+    """
+
+    def __init__(self, reason: str = "Elasticsearch bağlantısı yapılandırılmamış veya etkin değil."):
+        self.reason = reason
+
+    def _fail(self, *args, **kwargs):
+        raise ElasticsearchAccessException(self.reason)
+
+    open_pit = close_pit = search_events_with_pit = _fail
+    get_ilm_retention_days = count_out_of_scope_events = search_query = list_indices = _fail
+
+    def test_connection(self) -> Dict[str, Any]:
+        return {"success": False, "status": "ERROR", "error": self.reason}
 
 
 class MockElasticsearchCluster(IElasticsearchClient):
@@ -150,7 +172,8 @@ class MockElasticsearchCluster(IElasticsearchClient):
         query: Dict[str, Any],
         sort_fields: List[Dict[str, str]],
         size: int = 1000,
-        search_after: Optional[List[Any]] = None
+        search_after: Optional[List[Any]] = None,
+        source_includes: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         self._search_call_count += 1
 
@@ -341,6 +364,41 @@ class MockElasticsearchCluster(IElasticsearchClient):
         }
 
 
+_WINDOW_QUERY_KEYS = {"source", "min_offset", "max_offset"}
+
+
+def to_es_query_dsl(query: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Translates the engine's internal window query
+    ({"source": ..., "min_offset": ..., "max_offset": ...}) into Elasticsearch Query DSL.
+
+    The internal form is understood by MockElasticsearchCluster only; sending it to a
+    real cluster fails with "unknown query [source]". Queries that are already DSL
+    (any key outside the internal keys) are returned unchanged.
+    """
+    if not query:
+        return {"match_all": {}}
+    if not set(query.keys()) <= _WINDOW_QUERY_KEYS:
+        return query
+
+    filters: List[Dict[str, Any]] = []
+    source = query.get("source")
+    if source:
+        filters.append({"term": {"integrity.source": source}})
+
+    seq_range: Dict[str, Any] = {}
+    if query.get("min_offset") is not None:
+        seq_range["gte"] = query["min_offset"]
+    if query.get("max_offset") is not None:
+        seq_range["lte"] = query["max_offset"]
+    if seq_range:
+        filters.append({"range": {"integrity.seq": seq_range}})
+
+    if not filters:
+        return {"match_all": {}}
+    return {"bool": {"filter": filters}}
+
+
 class ElasticsearchClient(IElasticsearchClient):
     """
     Production Elasticsearch 9.5 client using standard library urllib.
@@ -390,10 +448,8 @@ class ElasticsearchClient(IElasticsearchClient):
             context.verify_mode = ssl.CERT_NONE
 
         handlers: List[Any] = [urllib.request.HTTPSHandler(context=context)]
-        if self.proxy_manager and hasattr(self.proxy_manager, "is_enabled") and self.proxy_manager.is_enabled():
-            proxy_url = self.proxy_manager.get_proxy_url()
-            if proxy_url:
-                handlers.append(urllib.request.ProxyHandler({'http': proxy_url, 'https': proxy_url}))
+        if self.proxy_manager and hasattr(self.proxy_manager, "urllib_handler"):
+            handlers.append(self.proxy_manager.urllib_handler(self.endpoint_url))
 
         opener = urllib.request.build_opener(*handlers)
         req_timeout = timeout or self.timeout or 10
@@ -414,7 +470,9 @@ class ElasticsearchClient(IElasticsearchClient):
 
             try:
                 err_json = json.loads(err_body)
-                reason = err_json.get("error", {}).get("reason") or err_json.get("error")
+                err = err_json.get("error", {})
+                roots = [str(r.get("reason")) for r in err.get("root_cause") or [] if r.get("reason")] if isinstance(err, dict) else []
+                reason = " / ".join(dict.fromkeys(([str(err["reason"])] if err.get("reason") else []) + roots)) or err
                 if reason:
                     raise ElasticsearchAccessException(f"Elasticsearch Hatası (HTTP {e.code}): {reason}")
             except (json.JSONDecodeError, AttributeError):
@@ -450,19 +508,24 @@ class ElasticsearchClient(IElasticsearchClient):
         query: Dict[str, Any],
         sort_fields: List[Dict[str, str]],
         size: int = 1000,
-        search_after: Optional[List[Any]] = None
+        search_after: Optional[List[Any]] = None,
+        source_includes: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         body = {
             "size": size,
-            "query": query,
+            "query": to_es_query_dsl(query),
             "pit": {"id": pit_id, "keep_alive": "5m"},
-            "sort": sort_fields,
-            "allow_partial_search_results": False
+            "sort": sort_fields
         }
         if search_after:
             body["search_after"] = search_after
+        if source_includes:
+            body["_source"] = {"includes": source_includes}
+        body["track_total_hits"] = False
 
-        return self._http_request("POST", "_search", body)
+        # allow_partial_search_results is a URL parameter; Elasticsearch rejects it in the body
+        # ("Unknown key for a VALUE_BOOLEAN in [allow_partial_search_results]").
+        return self._http_request("POST", "_search?allow_partial_search_results=false", body)
 
     def get_ilm_retention_days(self, data_stream: str) -> Optional[int]:
         # Query ILM policy for the data stream
@@ -501,9 +564,11 @@ class ElasticsearchClient(IElasticsearchClient):
         }
         try:
             resp = self._http_request("POST", f"{data_stream}/_count", body)
-            return resp.get("count", 0)
-        except Exception:
-            return 0
+            return int(resp["count"])
+        except ElasticsearchAccessException:
+            raise
+        except Exception as e:
+            raise ElasticsearchAccessException(f"Mühürsüz kayıt sayımı yapılamadı: {e}")
 
     def test_connection(self) -> Dict[str, Any]:
         if not self.endpoint_url:
@@ -633,7 +698,8 @@ class ElasticsearchClient(IElasticsearchClient):
             must_clauses.append({"range": {"@timestamp": range_clause}})
 
         if query_text and query_text.strip():
-            must_clauses.append({"query_string": {"query": query_text.strip()}})
+            # same language as the Kibana search bar; dates in the query are Türkiye time like the rest of the UI
+            must_clauses.append({"kql": {"query": query_text.strip(), "time_zone": "+03:00"}})
         else:
             must_clauses.append({"match_all": {}})
 
@@ -654,14 +720,33 @@ class ElasticsearchClient(IElasticsearchClient):
         cleaned_parts = [p.strip() for p in (target or "").split(",") if p.strip()]
         target_index = ",".join(cleaned_parts) if cleaned_parts else "_all"
         encoded_target = urllib.parse.quote(target_index, safe=",*-_.")
-        resp = self._http_request("POST", f"{encoded_target}/_search", body)
+        try:
+            resp = self._http_request("POST", f"{encoded_target}/_search", body)
+        except ElasticsearchAccessException as e:
+            if "unknown query [kql]" not in str(e):
+                raise
+            # Elasticsearch before 9.x has no KQL query: closest Lucene form (operators in capitals, AND by default)
+            for i, clause in enumerate(must_clauses):
+                if "kql" in clause:
+                    must_clauses[i] = {"query_string": {"query": kql_to_lucene(query_text.strip()), "default_operator": "AND"}}
+            resp = self._http_request("POST", f"{encoded_target}/_search", body)
         raw_hits = resp.get("hits", {}).get("hits", [])
         total_val = resp.get("hits", {}).get("total", {})
         total = total_val.get("value", len(raw_hits)) if isinstance(total_val, dict) else int(total_val)
         return {
             "total": total,
+            "total_is_lower_bound": isinstance(total_val, dict) and total_val.get("relation") == "gte",
             "hits": raw_hits
         }
+
+
+def kql_to_lucene(text: str) -> str:
+    """Upper-cases and/or/not and closes up "field : value", leaving quoted text untouched."""
+    parts = re.split(r'("(?:\\.|[^"\\])*")', text)
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"\b(and|or|not)\b", lambda m: m.group(1).upper(), parts[i], flags=re.I)
+        parts[i] = re.sub(r"\s*:\s*", ":", parts[i])
+    return "".join(parts)
 
 
 def fetch_window_events_robust(
@@ -671,7 +756,8 @@ def fetch_window_events_robust(
     first_offset: int,
     last_offset: int,
     batch_size: int = 1000,
-    max_retries: int = 3
+    max_retries: int = 3,
+    source_includes: Optional[List[str]] = None
 ) -> List[Dict[str, Any]]:
     """
     Robustly fetches events for a window using PIT and search_after.
@@ -703,7 +789,8 @@ def fetch_window_events_robust(
                     query=query,
                     sort_fields=sort_fields,
                     size=batch_size,
-                    search_after=search_after
+                    search_after=search_after,
+                    **({"source_includes": source_includes} if source_includes else {})
                 )
                 hits = resp.get("hits", {}).get("hits", [])
                 if not hits:
