@@ -60,6 +60,21 @@ class MuhurTest(unittest.TestCase):
         r = self.calistir("auditd_manager.auditd", auditd={"b": 1, "a": 2})
         self.assertEqual(json.loads(r[0]["integrity"]["original"])["auditd"], {"a": 2, "b": 1})
 
+    def test_structured_event_is_sealed_with_its_fields(self):
+        r = self.calistir("endpoint.events.file", message="Endpoint file event", file={"path": "/etc/passwd"}, process={"name": "vi"})
+        t = json.loads(r[0]["integrity"]["original"])
+        self.assertEqual((t["file"]["path"], t["process"]["name"], t["message"]), ("/etc/passwd", "vi", "Endpoint file event"))
+
+    def test_line_reading_input_is_sealed_as_the_line(self):
+        r = self.calistir("system.syslog", message="satır", input={"type": "journald"}, process={"pid": 1})
+        self.assertEqual(r[0]["integrity"]["original"], "satır")
+
+    def test_verifier_reads_structured_event(self):
+        from integrity_verifier.core.raw_text import raw_event_text as oku
+        c = json.dumps({"file": {"path": "/a"}, "message": "Endpoint file event"})
+        self.assertEqual(oku({"event": {"original": "Endpoint file event"}, "integrity": {"original": c}}), c)
+        self.assertEqual(oku({"event": {"original": "değişti"}, "integrity": {"original": c}}), "değişti")
+
     def test_windows_text(self):
         w = {"event_data": {"a": 1}}
         self.assertIn('"event_data"', self.calistir("system.security", message="m", winlog=w)[0]["integrity"]["original"])

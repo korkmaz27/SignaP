@@ -5,6 +5,17 @@
 #   dogrudan : kopya listesinde olsa bile dogrudan muhurlenen, denenmis turler
 #   skip     : {"tur ya da on eki" => "regex"}: entegrasyonun ES'te attigi satirlar; muhurlenmez, o turun kalani dogrudan muhurlenir
 #   message_yeter : true ise Windows olaylarinda da message muhurlenir (varsayilan: olayin alanlari, JSON metni)
+# message'in ham satirin kendisi oldugu girdiler. Digerlerinde (Elastic Defend, auditd ...) bilgi alanlardadir, message yalnizca
+# "Endpoint file event" gibi bir basliktir; onu muhurlemek icerigi korumaz -> butun alanlar JSON olarak muhurlenir.
+HAM_GIRDI = %w[log filestream logfile container docker journald stdin tcp udp unix syslog httpjson cel http_endpoint aws-s3 aws-cloudwatch
+               azure-eventhub azure-blob-storage gcs gcp-pubsub kafka mqtt redis o365audit salesforce streaming websocket benchmark].to_h { |x| [x, true] }
+ORTAK = %w[@timestamp @version message agent elastic_agent ecs data_stream input tags host event log cloud container orchestrator
+           kubernetes fields labels integrity].to_h { |x| [x, true] }
+
+def alanli?(event)
+  !HAM_GIRDI[event.get("[input][type]").to_s] && event.to_hash.keys.any? { |k| !ORTAK[k.to_s] }
+end
+
 def register(params)
   h = params["haric"].to_a
   @haric = h.reject { |x| x.end_with?("*") }
@@ -35,7 +46,7 @@ def metin(event, ds)
   o = event.get("[event][original]")          # agent ham metni zaten gonderiyorsa (preserve_original_event) o muhurlenir
   return o if o.is_a?(String) && !o.empty?
   m = event.get("message")
-  if (@message_yeter || event.get("winlog").nil?) && m.is_a?(String) && !m.empty?
+  if (event.get("winlog") ? @message_yeter : !alanli?(event)) && m.is_a?(String) && !m.empty?
     return nil if (rx = atla(ds)) && m =~ rx
     return m
   end

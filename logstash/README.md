@@ -8,7 +8,14 @@
 | `kopya_turleri.txt` içindekiler (entegrasyonu ES'te kayıt atar ya da `_id` değiştirir) | Asıl kayıt eskisi gibi yazılır, ham kopyası `<tür>_ham` akışında mühürlenir |
 | `elastic_agent*` | Mühürlenmez (agent'ın kendi çalışma kayıtları) |
 
+Mühürlenen metin: satır okuyan girdilerde (dosya, syslog, API) satırın kendisi, alanlı olaylarda (Elastic Defend, auditd, Windows) alanların JSON metni.
+
 Logstash'ten geçmeyen log mühürlenmez.
+
+**Zorunlu Elasticsearch hazırlığı:** `logs@custom` bileşen şablonuna `integrity` alanları eklenmeli (mevcut içerik korunarak):
+`"integrity":{"properties":{"source":{"type":"keyword"},"partition":{"type":"long"},"seq":{"type":"long"},"original":{"type":"keyword","index":false,"doc_values":false}}}`.
+Elastic Defend gibi entegrasyonlar tanımadığı alanı indekslemez; bu adım yapılmazsa SignaP mühürlü kaydı ES'te bulamaz ve yanlış bozulma gösterir.
+
 Listeyi yenilemek: `tur_tara.py`. Elastic dışı, kayıt atan özel bir ingest pipeline'ı varsa türünü listeye elle ekleyin.
 
 ## eck/
