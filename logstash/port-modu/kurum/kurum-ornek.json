@@ -1,0 +1,24 @@
+{
+  "description": "KURUM ÖRNEĞİ: adresleri, cihaz adlarını (log satırında göründüğü gibi) ve EPS değerlerini doldurun.",
+  "es_hosts": ["https://ES1:9200", "https://ES2:9200", "https://ES3:9200"],
+  "es_user": "signap_writer",
+  "es_ca_path": "/etc/logstash/certs/signap-es-ca.crt",
+  "es_gzip": 1,
+  "signap_host": "SIGNAP_IP",
+  "signap_tls": true,
+  "seal_per_partition": true,
+  "intake_queue": "persisted",
+  "live_es_per_intake": true,
+  "live_es_workers": 3,
+  "queue_checkpoint_events": 1024,
+  "queue_dir": "/var/lib/logstash/signap-queue",
+  "queue_gb": {"intake": 10, "seal": 8, "es": 20},
+  "logstash_nodes": {
+    "logstash-01": {"host": "LS1_IP", "intakes": [
+      {"name": "panos-a", "port": 5514, "stream": "logs-signap.panos-default", "format": "rfc3164", "seal_port": 9500, "eps": 10000, "devices": {"pa-fw-01": 0, "pa-fw-02": 1}}]},
+    "logstash-02": {"host": "LS2_IP", "intakes": [
+      {"name": "checkpoint-a", "port": 5515, "stream": "logs-signap.checkpoint-default", "format": "rfc5424", "seal_port": 9501, "eps": 10000, "devices": {"cp-gw-01": 0, "cp-gw-02": 1}}]},
+    "logstash-03": {"host": "LS3_IP", "intakes": [
+      {"name": "ark-a", "port": 5517, "stream": "logs-signap.ark-default", "format": "syslog-any", "udp": true, "seal_port": 9502, "eps": 5000, "devices": {"ark-01": 0}}]}
+  }
+}

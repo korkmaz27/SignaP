@@ -8,6 +8,8 @@
   python3 eck_signap.py plan  <kaynaklar>    canlı ayarın yeni halini üretir, farkı gösterir, API sunucusunda sınar; HİÇBİR ŞEY DEĞİŞTİRMEZ
   python3 eck_signap.py uygula               son planı uygular (podlar SIRAYLA yeniden başlar)
   python3 eck_signap.py geri-al              canlı ayarı plandan önceki haline döndürür (MÜHÜRLEME TAMAMEN KAPANIR)
+  python3 eck_signap.py es-hazirla           Elasticsearch'te integrity alanlarını tanımlar (bir kez; mevcut şablon korunur)
+  python3 eck_signap.py es-kontrol           aynı şeyi yalnızca denetler; hiçbir şeyi değiştirmez
 OTOMATİK MÜHÜR (SignaP bağlandıktan sonra): Logstash'ten geçen yeni kaynaklar ayar gerekmeden mühürlenir
   python3 eck_signap.py deneme-otomatik      yeni ayarı AYRI bir Logstash'te örnek kayıtlarla sınar
   python3 eck_signap.py plan-otomatik        farkı gösterir; HİÇBİR ŞEY DEĞİŞTİRMEZ
@@ -370,7 +372,7 @@ def plan(kaynaklar):
     elif sum(mb.values()) > bos: sys.exit("HATA: kuyruklar Logstash diskine sığmıyor")
     print("== Disk: " + ", ".join(f"pod {n} {d / 1024:.0f} GB" for n, d in enumerate(disk)) + f"; mevcut kuyruklar en çok {mevcut / 1024:.0f} GB, eklenen {sum(mb.values()) / 1024:.1f} GB (mühür kuyruğu {mb['signap-seal'] / 1024:.0f} GB)")
     degistir(s["pipelines"], kaynaklar)
-    if oto: otomatik_degistir(s["pipelines"]); print("== OTOMATİK: listede olmayan yeni türler de mühürlenir")
+    if oto: alan_sart(); otomatik_degistir(s["pipelines"]); print("== OTOMATİK: listede olmayan yeni türler de mühürlenir")
     s["pipelines"] += signap_pipelines(hosts, mb); pod_ekle(s, BELLEK)
     os.makedirs(Y, mode=0o700, exist_ok=True)
     for f, d in ((ONCE, once), (YENI, yeni)):
@@ -510,6 +512,7 @@ def geri_al_hiz():
 def plan_otomatik():
     hazir_mi(); once = canli(); yeni = copy.deepcopy(once); s = yeni["spec"]
     if not any(str(p.get("pipeline.id", "")).startswith("signap-") for p in s["pipelines"]): sys.exit("HATA: önce SignaP bağlanmalı (plan, uygula)")
+    alan_sart()
     otomatik_degistir(s["pipelines"])
     s["podTemplate"].setdefault("metadata", {}).setdefault("annotations", {})["signap/surum"] = time.strftime("otomatik-%Y%m%d%H%M%S")   # podlar yeni betikle baştan başlasın
     os.makedirs(Y, mode=0o700, exist_ok=True)
@@ -569,6 +572,31 @@ def akis_listesi():
     if os.path.exists(f): print("Deneme logları (kurum onayıyla, Kibana > Dev Tools; tam adlarıyla):\n" + "".join("  DELETE _data_stream/" + l for l in open(f)))
 
 
+def es_alanlari(yaz):
+    """Elasticsearch pod'unun içinden, elastic kullanıcısıyla; parola komut satırına yazılmaz"""
+    sys.path.insert(0, os.path.dirname(HERE)); import es_alan
+    ref = (canli()["spec"].get("elasticsearchRefs") or [{}])[0].get("name") or sys.exit("HATA: Logstash kaynağında elasticsearchRefs yok")
+    sifre = k("get", "secret", f"{ref}-es-elastic-user", "-o", "go-template={{.data.elastic | base64decode}}").strip()
+    podlar = json.loads(k("get", "pods", "-l", f"elasticsearch.k8s.elastic.co/cluster-name={ref}", "-o", "json"))["items"]
+    pod = next((p["metadata"]["name"] for p in podlar if all(c["ready"] for c in p["status"].get("containerStatuses", [{"ready": False}]))), None) or sys.exit("HATA: hazır Elasticsearch pod'u yok")
+    t = lambda x: '"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def iste(metot, yol, govde):
+        ayar = f'user = {t("elastic:" + sifre)}\nrequest = {metot}\nurl = {t("https://localhost:9200" + yol)}\nheader = "Content-Type: application/json"\nwrite-out = "\\n%{{http_code}}"\n'
+        if govde is not None: ayar += f"data-binary = {t(json.dumps(govde))}\n"
+        c = k("exec", "-i", pod, "-c", "elasticsearch", "--", "curl", "-sk", "-g", "-m", "60", "-K", "-", girdi=ayar)
+        b, _, kod = c.rpartition("\n")
+        return int(kod), json.loads(b or "{}")
+    try: sorun = es_alan.uygula(iste, yaz)
+    except RuntimeError as x: sys.exit(f"HATA: {x}")
+    for x in sorun: print("  [UYARI] " + x)
+    print("SONUÇ: " + ("uyarıları giderin" if sorun else "integrity alanları hazır")); return sorun
+
+
+def alan_sart():
+    if any("şablonunda" in x for x in es_alanlari(False)): sys.exit("HATA: önce python3 eck_signap.py es-hazirla")
+
+
 def main():
     a = sys.argv[1:] or [""]
     if a[0] and not re.fullmatch(r"[\w.-]+:\d+", SIGNAP): sys.exit("HATA: export SIGNAP=<adres>:9500")
@@ -581,6 +609,7 @@ def main():
     elif a[0] == "deneme-otomatik": deneme([], oto=True)
     elif a[0] == "plan-otomatik": plan_otomatik()
     elif a[0] == "uygula-otomatik": uygula_betikli(OTO_ONCE, OTO_YENI, "plan-otomatik", "Otomatik mühür", ("muhur.rb", "kopya_turleri.txt"))
+    elif a[0] in ("es-hazirla", "es-kontrol"): es_alanlari(a[0] == "es-hazirla")
     elif a[0] == "plan-hiz": plan_hiz((a + [""])[1])
     elif a[0] == "deneme-hiz": deneme([], hiz=True)
     elif a[0] == "uygula-hiz": uygula_hiz()

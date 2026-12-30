@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 LS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "logstash")
@@ -79,6 +80,66 @@ class MuhurTest(unittest.TestCase):
         w = {"event_data": {"a": 1}}
         self.assertIn('"event_data"', self.calistir("system.security", message="m", winlog=w)[0]["integrity"]["original"])
         self.assertEqual(self.calistir("system.security", ayar={"message_yeter": True}, message="m", winlog=w)[0]["integrity"]["original"], "m")
+
+
+ZINCIR = SAHTE.split("load ARGV[0]")[0].replace("def to_hash; @h; end", """def to_hash; @h.reject { |k, _| k == "@metadata" }; end
+  def ham; @h; end
+  def tag(x); (@h["tags"] ||= []) << x; end
+  def remove(k); *a, l = yol(k); (a.reduce(@h) { |o, x| o[x] || {} }).delete(l); end
+  def sprintf(s); s.gsub(/%\\{([^}]+)\\}/) { get($1) || $& }; end""") + r'''
+def yukle(f, p); o = Object.new; o.instance_eval(File.read(f, encoding: "UTF-8")); o.register(p); o; end
+g = JSON.parse(STDIN.read)
+bas, son, seq = yukle(ARGV[0], g["yakala"]), yukle(ARGV[0], g["karar"]), yukle(ARGV[1], g["seq"])
+e = LogStash::Event.new(g["olay"])
+bas.filter(e)
+g["filtre"].each { |k, v| v.nil? ? e.remove(k) : e.set(k, v) }          # müşterinin kendi filtreleri
+e.set("[@metadata][signap_hedef]", g["hedef"])
+puts JSON.generate(son.filter(e).flat_map { |x| seq.filter(x) }.map(&:ham))
+'''
+
+
+@unittest.skipUnless(shutil.which("ruby"), "ruby yok")
+class MevcutHatTest(unittest.TestCase):
+    """logstash/sunucu düzeni: hattın başında yakala, sonunda karar ver, numara ver."""
+
+    def calistir(self, olay, hedef="h1", filtre=None, valf=False):
+        with tempfile.TemporaryDirectory() as t:
+            if valf:
+                open(t + "/page.0", "wb").write(b"x" * 1000)
+            g = {"olay": {"@timestamp": "t", **olay}, "hedef": hedef, "filtre": filtre or {}, "yakala": {"mod": "yakala"},
+                 "karar": {"mod": "karar", "hedefler": {"h1": ["dogrudan", "logs", "generic", "default", "true"], "h2": ["kopya", "FW-Ağ-%{tur}-"]},
+                           "haric": ["elastic_agent*"], "kopya_dosyasi": os.path.join(LS, "kopya_turleri.txt"), "skip": {}},
+                 "seq": {"bolum": 11, "state_dir": t + "/s", "queue_dir": t, "queue_max_bytes": 1000}}
+            r = subprocess.run(["ruby", "-E", "UTF-8", "-e", ZINCIR, os.path.join(LS, "muhur.rb"), os.path.join(LS, "sunucu", "seq.rb")],
+                               input=json.dumps(g), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+
+    def test_original_line_survives_customer_filters(self):
+        r, = self.calistir({"message": "<13>ham satır"}, filtre={"message": "ayrıştırılmış", "[data_stream][dataset]": "fw.log"})
+        self.assertEqual((r["integrity"]["original"], r["message"]), ("<13>ham satır", "ayrıştırılmış"))
+        self.assertEqual((r["integrity"]["source"], r["integrity"]["partition"]), ("logs-fw.log-default:11", 11))
+        self.assertEqual(r["data_stream"], {"type": "logs", "dataset": "fw.log", "namespace": "default"})
+
+    def test_index_output_gives_only_a_sealed_copy(self):
+        r, = self.calistir({"message": "ham"}, "h2", {"message": "yeni", "tur": "X"})
+        self.assertEqual((r["message"], r["integrity"]["original"], r["integrity"]["source"]), ("ham", "ham", "logs-fw_a_x_ham-default:11"))
+        self.assertEqual(r["@metadata"]["signap_hedef"], "h2")
+
+    def test_dropping_integration_keeps_event_and_adds_copy(self):
+        asil, k = self.calistir({"message": "{}", "data_stream": {"type": "logs", "dataset": "panw_cortex_xdr.alerts", "namespace": "a"}})
+        self.assertNotIn("integrity", asil)
+        self.assertEqual(k["integrity"]["source"], "logs-panw_cortex_xdr.alerts_ham-a:11")
+        self.assertEqual(k["@metadata"]["signap_hedef"], "h1")
+
+    def test_event_created_by_a_filter_is_still_sealed(self):
+        r, = self.calistir({"message": "x"}, filtre={"[@metadata][signap_metin]": None, "message": "son hali"})
+        self.assertEqual((r["integrity"]["original"], r["tags"]), ("son hali", ["signap_gec_metin"]))
+
+    def test_full_seal_queue_lets_logs_through_unsealed(self):
+        r, = self.calistir({"message": "x"}, valf=True)
+        self.assertEqual((r.get("integrity"), r["tags"]), (None, ["signap_muhursuz"]))
+        self.assertEqual(self.calistir({"message": "x"}, "h2", valf=True), [])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,65 @@
+Bu paket SignaP için AYRI syslog portları açar (çok yüksek hacim). Mevcut hatları mühürlemek için: logstash/sunucu/kur.sh
+
+KURUMDA KURULUM
+===============
+0) ÖNCEDEN ALINACAK BİLGİLER
+   - Kaynak başına EPS (ortalama ve EN YOĞUN saat), cihaz adları (log satırında göründüğü gibi), birer örnek log satırı
+   - Cihazlar syslog'u TCP mi UDP mi gönderiyor (UDP'de yolda kaybolan log fark edilmez; mümkünse TCP)
+   - Logstash sunucuları: sayı, CPU, RAM, boş disk, sürüm; Elasticsearch: veri node'u sayısı, CPU, boş disk, sürüm
+   - Loglar SignaP'a ek kopya mı gidecek, yoksa mevcut akışın yerine mi geçecek (ek kopya = ES'te ek disk)
+   - Bakım penceresi: Logstash her node'da bir kez yeniden başlar
+
+1) SIGNAP SUNUCUSU (16 çekirdek, 32 GB RAM, SSD/NVMe; Python 3.8+, Java 17+, openssl, curl)
+   tar xzf signap-kurulum.tar.gz && cd signap-kurulum
+   SIGNAP_OFFLINE=1 bash install.sh            # internet gerekmez
+   https://<signap>:9443 -> admin ve auditor parolalarını HEMEN değiştirin.
+   Veri Entegrasyonu: 9500'den başlayarak her ~25.000 EPS için bir Logstash portu, "TLS ile dinle" işaretli.
+   Varsayılan "logstash-primary" (5044) kullanılmıyorsa silin.
+   Güvenlik duvarı: 9500-95xx yalnızca Logstash IP'lerine, 9443 yalnızca yönetici ağına açık.
+
+2) ELASTICSEARCH: elasticsearch-hazirlik.txt (ES yöneticisi çalıştırır).
+   Sonra SignaP > Ayarlar > Elasticsearch: adres + salt okunur API anahtarı -> bağlantı testi yeşil olmalı.
+
+3) PAKETLERİ ÜRETME (kendi makinenizde, Linux)
+   cp kurum/kurum-ornek.json kurum/kurum.json  -> adres, cihaz, EPS doldurun
+     * Bir cihaz yalnızca bir yerde, bir partition numarası tüm dosyada tek bir intake'te.
+     * Listede olmayan cihaz kaybolmaz; signap.unlisted_device: true ile işaretlenir, sonra listeye eklenir.
+   ./kurum/paketle.sh kurum/kurum.json es-ca.crt signap-listener.crt
+   -> kurum/cikti/signap-<node>.tar.gz (içinde parola/token yoktur)
+
+4) HER LOGSTASH NODE'UNDA, TEK TEK
+   tar xzf signap-<node>.tar.gz && cd signap-<node>
+   ./kur.sh kontrol      # hiçbir şeyi değiştirmez; [HATA] kalmayana kadar ilerlemeyin
+   ./kur.sh kur          # yedekler, sınar, ekler, yeniden başlatır; portlar açılmazsa kendisi geri alır
+   ./kur.sh geri-al      # elle geri dönüş
+   Mevcut pipeline'larınız pipelines.yml'de aynen kalır.
+
+5) KADEMELİ DEVREYE ALMA
+   a) TEK bir düşük yoğunluklu cihazı yönlendirin. 10-15 dk sonra Kibana'da logs-signap.* akışına log düştüğünü,
+      SignaP'ta "red" ve "hata" olmadığını, o aralığın DOĞRULANDI çıktığını görün.
+   b) Kaynak kaynak artırın. Her adımda:
+        curl -s localhost:9600/_node/stats/pipelines | jq -r '.pipelines|to_entries[]|"\(.key) \(.value.queue.events_count)"'
+      Kuyruk 10 dakika boyunca sürekli büyüyorsa durun: kapasite yetmiyor (aşağıdaki tablo).
+   c) Yoğun saati en az bir kez izlemeden kurulumu tamamlanmış saymayın.
+
+KUYRUK NE ZAMAN SORUNDUR?
+   Kuyruk emniyettir: ES ya da SignaP durursa loglar diskte bekler, geri gelince gönderilir. Kısa süreli dolup
+   boşalması normaldir. SÜREKLİ büyümesi kapasite eksiğidir; ayarla değil donanımla çözülür.
+
+BOYUTLANDIRMA (laboratuvar ölçümünden türetilmiş TAHMİN, replica 1, ~%30 pay; 12 vCPU'luk makine)
+   En yoğun EPS    Logstash    ES veri node'u    SignaP portu
+      10.000          2*            3*               1
+     130.000          6             10               6
+     170.000          7             13               7
+     350.000         14             27              14
+   * hız için değil, bir makine durunca devam edebilmek için.
+   Dayanak: Logstash node başına 25.000 EPS; ES node başına kopyasız 37.700 EPS ölçüldü, replica 1 ile yarısı
+   varsayıldı (HENÜZ ÖLÇÜLMEDİ), %70 doluluk; SignaP süreci başına 40.000 EPS ölçüldü, 25.000 alındı.
+   Gerçek log boyu, CPU modeli ve ES'teki diğer yükler sonucu değiştirir.
+
+UNUTULMAMASI GEREKENLER
+   - /var/lib/logstash/signap-seq (sıra sayaçları) yedeklenmeli. Node yeniden kurulup bu klasör kaybolursa numaralar
+     başa döner ve yeni loglar "tekrar" sayılıp reddedilir. kur.sh kontrol bunu yakalar.
+   - SignaP'ın /opt/signap/integrity_verifier/data klasörü (imza anahtarı ve mühürler) düzenli yedeklenmeli.
+   - Kamu SM hesabı girilmeden mühürler yalnızca SignaP'ın kendi imzasını taşır.
+   - Kuyruklar 1024 olayda bir diske zorlanır; ani elektrik kesintisinde kuyruk başına en çok bu kadar son olay risktedir.

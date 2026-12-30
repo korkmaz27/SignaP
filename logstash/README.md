@@ -1,26 +1,47 @@
 # Logstash tarafı
 
-`muhur.rb`: Logstash'ten geçen **her log türünü kendiliğinden** mühürler; yeni bir tür eklendiğinde ayar gerekmez.
+Logstash'ten geçen **her log türü kendiliğinden** mühürlenir: var olan kaynaklar da sonradan eklenenler de. Logstash'ten geçmeyen log mühürlenmez.
 
-| Tür | Ne olur |
+| Klasör | Ne zaman |
 |---|---|
-| Çoğu tür | Doğrudan mühürlenir |
-| `kopya_turleri.txt` içindekiler (entegrasyonu ES'te kayıt atar ya da `_id` değiştirir) | Asıl kayıt eskisi gibi yazılır, ham kopyası `<tür>_ham` akışında mühürlenir |
-| `elastic_agent*` | Mühürlenmez (agent'ın kendi çalışma kayıtları) |
+| `sunucu/` | **Normal sunucuda çalışan Logstash (varsayılan).** Müşterinin mevcut agent, syslog, beats hatlarına mühürleme ekler |
+| `eck/` | Logstash Kubernetes'te (ECK) çalışıyorsa |
+| `port-modu/` | SignaP için ayrı syslog portları açılacaksa (çok yüksek hacim) |
 
-Mühürlenen metin: satır okuyan girdilerde (dosya, syslog, API) satırın kendisi, alanlı olaylarda (Elastic Defend, auditd, Windows) alanların JSON metni.
+## Normal sunucuya kurulum
+Paket bir kez üretilir, bütün Logstash sunucularında aynen kullanılır:
 
-Logstash'ten geçmeyen log mühürlenmez.
+    ./paketle.sh signap-listener.crt          # -> signap-logstash.tar.gz
 
-**Zorunlu Elasticsearch hazırlığı:** `logs@custom` bileşen şablonuna `integrity` alanları eklenmeli (mevcut içerik korunarak):
-`"integrity":{"properties":{"source":{"type":"keyword"},"partition":{"type":"long"},"seq":{"type":"long"},"original":{"type":"keyword","index":false,"doc_values":false}}}`.
-Elastic Defend gibi entegrasyonlar tanımadığı alanı indekslemez; bu adım yapılmazsa SignaP mühürlü kaydı ES'te bulamaz ve yanlış bozulma gösterir.
+Her Logstash sunucusunda, **tek tek**:
 
-Listeyi yenilemek: `tur_tara.py`. Elastic dışı, kayıt atan özel bir ingest pipeline'ı varsa türünü listeye elle ekleyin.
+    tar xzf signap-logstash.tar.gz && cd signap-logstash
+    ./kur.sh ayarla        # sunucu numarası HER SUNUCUDA FARKLI olmalı: 0, 1, 2 ...
+    ./kur.sh es-hazirla    # küme başına bir kez, Elasticsearch yöneticisiyle
+    ./kur.sh plan          # hiçbir şeyi değiştirmez; farkı gösterir
+    ./kur.sh kur           # sınar, yedekler, kurar; hat çalışmazsa kendisi geri alır
+    ./kur.sh kontrol       # sonradan hat ya da çıktı eklendiyse söyler
+    ./kur.sh geri-al       # eklenen satırları birebir çıkarır
 
-## eck/
-`eck_signap.py`: Kubernetes (ECK) üzerindeki Logstash'i SignaP'a bağlar. Canlı ayarda `panw` (syslog) ve `agent` adlı iki
-pipeline bekler; beklediği satırları bulamazsa hiçbir şeyi değiştirmeden durur. Yeni kurulum: `hazirlik`, `deneme hepsi`, `plan otomatik`, `uygula`.
+`kur` Logstash'i bir kez yeniden başlatır. Eklenen satırlar `>>> SIGNAP-HAT` işaretlidir, müşterinin kendi satırları değişmez.
 
-**Durum:** kaynak listeli mod sahada çalışıyor. Otomatik mod, `plan-hiz` ve ikinci mühür şeridi yalnızca sahte bir ortamda sınandı;
-gerçek Logstash'te önce `deneme-otomatik` / `deneme-hiz` çalıştırın.
+| Müşterinin çıktısı | Ne olur |
+|---|---|
+| Data stream'e yazıyor | Kayıt aynı akışa numaralı yazılır ve doğrudan mühürlenir |
+| Normal indekse yazıyor, kendi `document_id`'si ya da `pipeline`'ı var | Çıktıya dokunulmaz; ham kopya `logs-<ad>_ham-default` akışında mühürlenir (ek disk) |
+
+Yeni bir **tür** ya da **sunucu** eklenince hiçbir şey yapmak gerekmez. Yeni bir **hat ya da elasticsearch çıktısı** eklenince `./kur.sh plan` ve `./kur.sh kur` yeniden çalıştırılır.
+Kibana'dan yönetilen hatlar (Central Pipeline Management) ve `config.string` desteklenmez; araç bunları görünce durur.
+
+## Ortak dosyalar
+- `muhur.rb`: neyin, hangi metinle mühürleneceğine karar verir. Satır okuyan girdilerde satırın kendisi, alanlı olaylarda (Elastic Defend, auditd, Windows) alanların JSON metni mühürlenir. `elastic_agent*` mühürlenmez.
+- `kopya_turleri.txt`: entegrasyonu ES'te kayıt atan ya da `_id` değiştiren türler; bunların ham kopyası `<tür>_ham` akışında mühürlenir. `tur_tara.py` ile yenilenir. Kayıt atan özel ingest pipeline'larını `es-hazirla` uyarı olarak listeler.
+- `es_alan.py`: `integrity` alanını `logs@custom` şablonuna ve var olan akışlara ekler (mevcut içerik korunur). Yapılmazsa SignaP bazı kayıtları bulamaz ve yanlış bozulma gösterir.
+
+## Kubernetes (ECK)
+`eck/eck_signap.py`; canlı ayarda `panw` (syslog) ve `agent` adlı iki pipeline bekler, beklediği satırları bulamazsa hiçbir şeyi değiştirmez.
+Sıra: `hazirlik`, `es-hazirla`, `deneme hepsi`, `plan otomatik`, `uygula`.
+
+## Durum
+`eck/` kaynak listeli mod sahada çalışıyor. `sunucu/`, ECK otomatik modu, `plan-hiz` ve ikinci mühür şeridi birim testlerinden ve Logstash'in kendi
+dilbilgisinden geçti; **gerçek Logstash'te denenmeden müşteride kullanılmamalı.**
